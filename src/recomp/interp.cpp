@@ -146,6 +146,89 @@ struct ShadowLight {
     M34 lv{}, kp{}, kr{};
 };
 
+// --- per-tape host state (recycled) ---------------------------------------------
+// pairTapes gives each tape one array per kind it follows across game frames (worldStep, worldTurn,
+// worldAxis, worldTumble, worldErratic, groupSnap, vertStep below): one entry per patch, written by
+// the replays. Two tapes cannot share a block -- replayPair reads a's entries while it writes b's,
+// and the queue can replay an older pair than the newest (sQueue) -- so a block goes back to this
+// pool when the tape that owns it is destroyed, and the next tape takes the smallest free block with
+// room for its patches. Every tape allocated all seven per game frame: 18 malloc + 39 free samples
+// inside endTape (sample_d.txt).
+struct FreeArray {
+    void* data = nullptr;
+    u32 capacity = 0;  // elements
+    u32 element = 0;   // bytes per element (4: atomic<f32>, 1: atomic<u8>)
+};
+constexpr u64 kFreeArrayBytes = 32u << 20;  // the live tapes' worth, not one huge frame's
+std::vector<FreeArray> sFreeArrays;
+u64 sFreeArrayBytes = 0;
+std::mutex sFreeArraysM;
+
+template <class T>
+std::atomic<T>* takeArray(size_t want, u32& capacity) {
+    capacity = u32(want);
+    if (want == 0) return nullptr;
+    {
+        std::lock_guard lk(sFreeArraysM);
+        size_t best = sFreeArrays.size();
+        for (size_t i = 0; i < sFreeArrays.size(); i++)
+            if (sFreeArrays[i].element == sizeof(T) && sFreeArrays[i].capacity >= want &&
+                (best == sFreeArrays.size() || sFreeArrays[i].capacity < sFreeArrays[best].capacity))
+                best = i;
+        if (best != sFreeArrays.size()) {
+            auto* p = static_cast<std::atomic<T>*>(sFreeArrays[best].data);
+            capacity = sFreeArrays[best].capacity;
+            sFreeArrayBytes -= u64(capacity) * sizeof(T);
+            sFreeArrays[best] = sFreeArrays.back();
+            sFreeArrays.pop_back();
+            return p;
+        }
+    }
+    return new std::atomic<T>[want];
+}
+
+template <class T>
+void freeArray(std::atomic<T>* p, u32 capacity) {
+    if (!p) return;
+    const u64 bytes = u64(capacity) * sizeof(T);
+    std::lock_guard lk(sFreeArraysM);
+    // Make room by dropping the smallest block of this kind first: a block too small for the room
+    // the game draws now can never serve again, and the pool has to keep room for the ones that can.
+    while (sFreeArrayBytes + bytes > kFreeArrayBytes) {
+        size_t smallest = sFreeArrays.size();
+        for (size_t i = 0; i < sFreeArrays.size(); i++)
+            if (sFreeArrays[i].element == sizeof(T) &&
+                (smallest == sFreeArrays.size() || sFreeArrays[i].capacity < sFreeArrays[smallest].capacity))
+                smallest = i;
+        if (smallest == sFreeArrays.size()) break;
+        sFreeArrayBytes -= u64(sFreeArrays[smallest].capacity) * sizeof(T);
+        delete[] static_cast<std::atomic<T>*>(sFreeArrays[smallest].data);
+        sFreeArrays[smallest] = sFreeArrays.back();
+        sFreeArrays.pop_back();
+    }
+    if (sFreeArrayBytes + bytes > kFreeArrayBytes) {
+        delete[] p;
+        return;
+    }
+    sFreeArrays.push_back({p, capacity, u32(sizeof(T))});
+    sFreeArrayBytes += bytes;
+}
+
+// A tape's per-patch array: taken from the pool above, handed back when the tape is destroyed.
+template <class T>
+struct PooledDelete {
+    u32 capacity = 0;
+    void operator()(std::atomic<T>* p) const { freeArray(p, capacity); }
+};
+template <class T>
+using Pooled = std::unique_ptr<std::atomic<T>[], PooledDelete<T>>;
+template <class T>
+void setPooled(Pooled<T>& slot, u32 n) {
+    u32 capacity = 0;
+    std::atomic<T>* p = takeArray<T>(n, capacity);
+    slot = Pooled<T>(p, PooledDelete<T>{capacity});
+}
+
 struct Tape {
     std::vector<u8> bytes;
     // (tape offset, guest lr) of every GX call in it: names the caller of a malformed command
@@ -184,19 +267,19 @@ struct Tape {
     std::vector<u8> multiMember;
     // Per patch (host, set by the replays from pairedWith): how far the model matrix moved in world
     // space since pairedWith (-1: not known). A pair that keeps moving fast is motion, not a jump.
-    std::unique_ptr<std::atomic<float>[]> worldStep;
+    Pooled<float> worldStep;
     // Per patch (host, likewise): how far its world rotation turned since pairedWith, in degrees (-1:
     // not known), about which axis, and for how many more game frames it counts as tumbling (noteTurn).
-    std::unique_ptr<std::atomic<float>[]> worldTurn;
-    std::unique_ptr<std::atomic<float>[]> worldAxis;  // x, y, z per patch
-    std::unique_ptr<std::atomic<u8>[]> worldTumble;
-    std::unique_ptr<std::atomic<u8>[]> worldErratic;  // game frames left of erratic-step evidence (instance pass)
+    Pooled<float> worldTurn;
+    Pooled<float> worldAxis;  // x, y, z per patch
+    Pooled<u8> worldTumble;
+    Pooled<u8> worldErratic;  // game frames left of erratic-step evidence (instance pass)
     // Per patch (host, set by each replay from pairedWith): 1 when its model instance has a matrix
     // that cannot blend, so the whole instance is shown as b (the detector judges it as a switch).
-    std::unique_ptr<std::atomic<u8>[]> groupSnap;
+    Pooled<u8> groupSnap;
     // Per CPU-built block (host, set by the replays from pairedWith): how its centre moved since
     // pairedWith (x, y, z; NaN: not known). A block that turns back is another particle in that slot.
-    std::unique_ptr<std::atomic<float>[]> vertStep;
+    Pooled<float> vertStep;
     // Per texture matrix (guest, at pairing; texWrapPairs): each row's offset step since pairedWith
     // as blended (NaN: unknown), the whole textures a wrap skipped per row, and the decision
     // (0 the old rules, 1 a scroll blended by its step less texShift, 2 placed anew: b).
@@ -236,6 +319,51 @@ u32 usSince(std::chrono::steady_clock::time_point& t) {
     t = now;
     return us;
 }
+
+// A key -> value table whose entries live for one game frame (the occurrence counters of a scope or
+// value, pairTapes' key indexes): each entry carries the generation it was written in and an entry of
+// an older generation reads as absent, so a new tape bumps the generation instead of clearing the
+// table and rehashing all the nodes it held (the clears of sValOcc/sTagOcc and pairTapes' rebuild took
+// 96 + 60 + 43 samples of the guest thread, sample_d.txt). Only tables that are probed by key, never
+// iterated, are stamped. Entries of keys that are never seen again (a freed particle's) are dropped
+// once the table holds a few tapes' worth, which keeps it bounded and makes that clear rare.
+template <class V>
+class GenTable {
+public:
+    struct Found {
+        V& val;
+        bool fresh;  // just created: V{}
+    };
+    Found entry(u64 key) {
+        auto [it, added] = rows_.try_emplace(key);
+        Entry& e = it->second;
+        if (!added && e.gen == gen_) return {e.val, false};
+        e.gen = gen_;
+        e.val = V{};
+        return {e.val, true};
+    }
+    const V* find(u64 key) const {
+        const auto it = rows_.find(key);
+        return it != rows_.end() && it->second.gen == gen_ ? &it->second.val : nullptr;
+    }
+    void reserve(size_t n) { rows_.reserve(n); }
+    // The next game frame: everything written so far reads as absent.
+    void nextFrame(size_t cap) {
+        if (rows_.size() > cap) rows_.clear();
+        if (++gen_ == 0) {  // wrapped: 0 is the generation of a never-written entry
+            rows_.clear();
+            gen_ = 1;
+        }
+    }
+
+private:
+    struct Entry {
+        u32 gen = 0;
+        V val{};
+    };
+    std::unordered_map<u64, Entry> rows_;
+    u32 gen_ = 1;
+};
 
 // --- guest side (guest thread only) ---
 std::vector<u8> sScratch;
@@ -355,8 +483,8 @@ struct TagFrame {
 constexpr int kMaxTagDepth = 64;
 TagFrame sTagStack[kMaxTagDepth];
 int sTagDepth = 0;
-std::unordered_map<u64, u32> sTagOcc;   // per tape: scope base identity -> occurrences so far
-std::unordered_map<u64, u32> sValOcc;   // per tape: (scope, kind, site...) -> values noted so far
+GenTable<u32> sTagOcc;   // per tape: scope base identity -> occurrences so far
+GenTable<u32> sValOcc;   // per tape: (scope, kind, site...) -> values noted so far
 std::map<u32, u32> sGen;  // tagged object address -> generation (ordered: freed blocks are ranges)
 u32 sGenEpoch = 0;        // added to every generation; bumped when the table is reset
 std::vector<SiteTag> sSiteTags;
@@ -386,9 +514,9 @@ u64 scopeBase(u64 parent, TagCat cat, u32 obj, u32 type, u32 sub) {
     return mix(parent ^ mix(u64(cat) << 56 ^ u64(obj) << 20 ^ u64(type) * 0x9E3779B97F4A7C15ull) ^
                mix(u64(sub) << 32 ^ generationOf(obj)));
 }
-u32 occurrence(std::unordered_map<u64, u32>& m, u64 k) {
+u32 occurrence(GenTable<u32>& m, u64 k) {
     if (!sCapturing) return 0;
-    return m[k]++;
+    return m.entry(k).val++;
 }
 
 // The camera the game is drawing with now (see viewMatrixSource), as an index into sViews. A
@@ -825,16 +953,18 @@ void texWrapPairs(const Tape& a, Tape& b) {
 void pairTapes(const Tape& a, Tape& b) {
     auto tp = Clock::now();
     b.pairedWith = &a;
-    b.partner.assign(b.patches.size(), -1);
-    b.worldStep.reset(new std::atomic<float>[b.patches.size()]);
-    b.worldTurn.reset(new std::atomic<float>[b.patches.size()]);
-    b.worldAxis.reset(new std::atomic<float>[3 * b.patches.size()]);
-    b.worldTumble.reset(new std::atomic<u8>[b.patches.size()]);
-    b.worldErratic.reset(new std::atomic<u8>[b.patches.size()]);
-    b.groupSnap.reset(new std::atomic<u8>[b.patches.size()]);
-    b.vertStep.reset(new std::atomic<float>[3 * b.patches.size()]);
-    for (u32 i = 0; i < 3 * b.patches.size(); i++) b.vertStep[i].store(std::nanf(""), std::memory_order_relaxed);
-    for (u32 i = 0; i < b.patches.size(); i++) {
+    const u32 nPatches = u32(b.patches.size());
+    b.partner.assign(nPatches, -1);
+    setPooled(b.worldStep, nPatches);
+    setPooled(b.worldTurn, nPatches);
+    setPooled(b.worldAxis, 3 * nPatches);
+    setPooled(b.worldTumble, nPatches);
+    setPooled(b.worldErratic, nPatches);
+    setPooled(b.groupSnap, nPatches);
+    setPooled(b.vertStep, 3 * nPatches);
+    const float kUnknownStep = std::nanf("");
+    for (u32 i = 0; i < 3 * nPatches; i++) b.vertStep[i].store(kUnknownStep, std::memory_order_relaxed);
+    for (u32 i = 0; i < nPatches; i++) {
         b.worldStep[i].store(-1.0f, std::memory_order_relaxed);
         b.worldTurn[i].store(-1.0f, std::memory_order_relaxed);
         b.worldTumble[i].store(0, std::memory_order_relaxed);
@@ -842,16 +972,18 @@ void pairTapes(const Tape& a, Tape& b) {
         for (int c = 0; c < 3; c++) b.worldAxis[3 * i + c].store(0.0f, std::memory_order_relaxed);
         b.groupSnap[i].store(0, std::memory_order_relaxed);
     }
-    static std::unordered_map<u64, s32> byKey;
-    byKey.clear();
+    // The pairing tables below outlive the tape: a key seen only in an older game frame reads as
+    // absent (GenTable), so nothing here is cleared and rehashed per game frame.
+    static GenTable<s32> byKey;
+    byKey.nextFrame(4 * a.patches.size() + 4096);
     byKey.reserve(a.patches.size() * 2);
     for (u32 i = 0; i < a.patches.size(); i++)
         if (const u64 k = a.patches[i].key) {
-            auto [it, fresh] = byKey.try_emplace(k, s32(i));
-            if (!fresh) it->second = -2;  // the same identity twice: ambiguous, never paired
+            auto [v, fresh] = byKey.entry(k);
+            v = fresh ? s32(i) : -2;  // the same identity twice: ambiguous, never paired
         }
-    static std::unordered_set<u64> seenB;
-    seenB.clear();
+    static GenTable<u8> seenB;
+    seenB.nextFrame(4 * b.patches.size() + 4096);
     b.paired = b.unpaired = b.untagged = 0;
     for (u32 i = 0; i < b.patches.size(); i++) {
         const Patch& p = b.patches[i];
@@ -859,60 +991,62 @@ void pairTapes(const Tape& a, Tape& b) {
             b.untagged++;
             continue;
         }
-        if (!seenB.insert(p.key).second) {  // ambiguous in b too
+        if (!seenB.entry(p.key).fresh) {  // ambiguous in b too
             b.unpaired++;
             continue;
         }
-        const auto it = byKey.find(p.key);
-        if (it == byKey.end() || it->second < 0 || !compatible(a.patches[it->second], p)) {
+        const s32* j = byKey.find(p.key);
+        if (!j || *j < 0 || !compatible(a.patches[*j], p)) {
             b.unpaired++;
             continue;
         }
-        b.partner[i] = it->second;
+        b.partner[i] = *j;
         b.paired++;
     }
     texWrapPairs(a, b);
     {
-        static std::unordered_map<u64, u32> perGroup;
-        perGroup.clear();
+        static GenTable<u32> perGroup;
+        perGroup.nextFrame(4 * b.patches.size() + 4096);
         for (const Patch& p : b.patches)
-            if (p.group && p.kind == Kind::PosMtx && p.count == 12 && p.role == 0) perGroup[p.group]++;
+            if (p.group && p.kind == Kind::PosMtx && p.count == 12 && p.role == 0) perGroup.entry(p.group).val++;
         b.multiMember.assign(b.patches.size(), 0);
         for (u32 i = 0; i < b.patches.size(); i++) {
             const Patch& p = b.patches[i];
-            if (p.group && !p.tumble && p.kind == Kind::PosMtx && p.count == 12 && p.role == 0 && perGroup[p.group] >= 2) b.multiMember[i] = 1;
+            if (!p.group || p.tumble || p.kind != Kind::PosMtx || p.count != 12 || p.role != 0) continue;
+            const u32* members = perGroup.find(p.group);
+            if (members && *members >= 2) b.multiMember[i] = 1;
         }
     }
     // Cameras by key.
     b.viewToA.assign(b.views.size(), -1);
     {
-        static std::unordered_map<u64, s32> va;
-        va.clear();
+        static GenTable<s32> va;
+        va.nextFrame(4 * a.viewKeys.size() + 4096);
         for (u32 i = 0; i < a.viewKeys.size(); i++) {
-            auto [it, fresh] = va.try_emplace(a.viewKeys[i], s32(i));
-            if (!fresh) it->second = -2;
+            auto [v, fresh] = va.entry(a.viewKeys[i]);
+            v = fresh ? s32(i) : -2;
         }
         for (u32 i = 0; i < b.viewKeys.size(); i++)
-            if (const auto it = va.find(b.viewKeys[i]); it != va.end() && it->second >= 0) b.viewToA[i] = it->second;
+            if (const s32* v = va.find(b.viewKeys[i]); v && *v >= 0) b.viewToA[i] = *v;
     }
     // Tagged position arrays (CPU-deformed geometry): the same identity, size, stride and format.
     b.arrayPartner.assign(b.arrayRecs.size(), -1);
     {
-        static std::unordered_map<u64, s32> ra;
-        ra.clear();
+        static GenTable<s32> ra;
+        ra.nextFrame(4 * a.arrayRecs.size() + 4096);
         for (u32 i = 0; i < a.arrayRecs.size(); i++) {
-            auto [it, fresh] = ra.try_emplace(a.arrayRecs[i].key, s32(i));
-            if (!fresh) it->second = -2;
+            auto [v, fresh] = ra.entry(a.arrayRecs[i].key);
+            v = fresh ? s32(i) : -2;
         }
         for (u32 i = 0; i < b.arrayRecs.size(); i++) {
             const detail::ArrayRec& r = b.arrayRecs[i];
-            const auto it = ra.find(r.key);
-            if (it == ra.end() || it->second < 0) continue;
-            const detail::ArrayRec& q = a.arrayRecs[it->second];
+            const s32* v = ra.find(r.key);
+            if (!v || *v < 0) continue;
+            const detail::ArrayRec& q = a.arrayRecs[*v];
             if (q.stride != r.stride || q.cnt != r.cnt || q.type != r.type || q.frac != r.frac ||
                 a.arrays[q.snap].size() != b.arrays[r.snap].size())
                 continue;
-            b.arrayPartner[i] = it->second;
+            b.arrayPartner[i] = *v;
         }
         // LM_ARRAY_LOG=<file> (test aid): every tagged position array of each tape, its partner and how
         // far its positions moved (max over coordinates).
@@ -1542,6 +1676,29 @@ std::string describeStreamPos(u64 streamPos) {
 void beginTape() {
     if (sScratch.empty()) sScratch.resize(kCaptureSize);
     sBase = 0;
+    const size_t lastKeys = sLastTape ? sLastTape->patches.size() : 0;
+    // endTape moves the staging vectors into the tape, which leaves them with no capacity: without a
+    // hint every game frame grows them from nothing again (a few thousand patches: 10+ reallocations
+    // and copies each). The previous tape's sizes are the best guess and only capacity changes.
+    if (sLastTape) {
+        const Tape& last = *sLastTape;
+        sPatches.reserve(lastKeys);
+        sBundleIds.reserve(last.bundleIds.size());
+        sBundleKey.reserve(last.bundleKey.size());
+        sBundleRange.reserve(last.bundleRange.size());
+        sBundlePass.reserve(last.bundlePass.size());
+        sBundleCentre.reserve(last.bundleCentre.size());
+        sSlotCentres.reserve(last.slotCentres.size());
+        sBundleSlots.reserve(last.bundleSlots.size());
+        sViews.reserve(last.views.size());
+        sViewKeys.reserve(last.viewKeys.size());
+        sLights.reserve(last.lights.size());
+        sLightKeys.reserve(last.lightKeys.size());
+        sTextGroups.reserve(last.textGroups.size());
+        sTextViews.reserve(last.textViews.size());
+        sBackSteps.reserve(last.backSteps.size());
+        if (last.sites) sTapeSites.reserve(last.sites->size());
+    }
     sPatches.clear();
     sBundleIds.clear();
     sBundleKey.clear();
@@ -1561,8 +1718,10 @@ void beginTape() {
     sTextDepth = 0;
     std::fill(std::begin(sLastPosMtx), std::end(sLastPosMtx), -1);
     sLastProj = -1;
-    sTagOcc.clear();
-    sValOcc.clear();
+    // A new tape: every key belongs to another game frame, so the occurrence counters of the one just
+    // captured read as absent (GenTable; a few thousand keys, cleared and rehashed per frame before).
+    sTagOcc.nextFrame(4 * lastKeys + 4096);
+    sValOcc.nextFrame(4 * lastKeys + 4096);
     sVirtBase = 0;
     sSlotPatch.fill(-1);
     sBundleSlots.clear();
