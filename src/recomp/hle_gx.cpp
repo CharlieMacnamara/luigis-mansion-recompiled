@@ -337,6 +337,10 @@ struct VatEntry {
 };
 u8 sDesc[GX_VA_MAX_ATTR] = {};           // GXAttrType per attribute
 VatEntry sVat[GX_MAX_VTXFMT][GX_VA_MAX_ATTR];
+// Bumped by every write to sDesc/sVat (the GXClearVtxDesc, GXSetVtxDesc* and GXSetVtxAttrFmt* HLEs,
+// the only writers): interp keeps a copy of what vtxAttrSize/vtxDesc would answer and rebuilds it
+// when this moves (interp_vtx.cpp, layout).
+u32 sVtxLayoutVersion = 0;
 u32 sPosArray = 0, sPosStride = 0;
 f32 sPosMtx[10][3][4];
 bool sPosMtxValid[10] = {};
@@ -500,6 +504,7 @@ bool gx::samplesCopy() {
     return false;
 }
 u8 gx::vtxDesc(int attr) { return attr < GX_VA_MAX_ATTR ? sDesc[attr] : 0; }
+u32 gx::vtxLayoutVersion() { return sVtxLayoutVersion; }
 bool gx::vtxAttrFormat(int fmt, int attr, u8& cnt, u8& type, u8& frac) {
     if (fmt >= GX_MAX_VTXFMT || attr >= GX_VA_MAX_ATTR) return false;
     cnt = sVat[fmt][attr].cnt, type = sVat[fmt][attr].type, frac = sVat[fmt][attr].frac;
@@ -1049,10 +1054,12 @@ GXHLE(GXInvalidateTexAll) { GXInvalidateTexAll(); }
 
 GXHLE(GXClearVtxDesc) {
     std::memset(sDesc, 0, sizeof(sDesc));
+    sVtxLayoutVersion++;
     GXClearVtxDesc();
 }
 GXHLE(GXSetVtxDesc) {
     if (const int a = attrSlot(c.r[3]); a >= 0) sDesc[a] = u8(c.r[4]);
+    sVtxLayoutVersion++;
     GXSetVtxDesc(GXAttr(c.r[3]), GXAttrType(c.r[4]));
 }
 GXHLE(GXSetVtxDescv) {
@@ -1065,6 +1072,7 @@ GXHLE(GXSetVtxDescv) {
         if (list[n++].attr == GX_VA_NULL) break;
     }
     list[n - 1].attr = GX_VA_NULL;
+    sVtxLayoutVersion++;
     GXSetVtxDescv(list);
 }
 GXHLE(GXGetVtxDesc) {
@@ -1075,6 +1083,7 @@ GXHLE(GXGetVtxDesc) {
 GXHLE(GXSetVtxAttrFmt) {
     if (const int a = attrSlot(c.r[4]); a >= 0 && c.r[3] < GX_MAX_VTXFMT)
         sVat[c.r[3]][a] = {u8(c.r[5]), u8(c.r[6]), u8(c.r[7])};
+    sVtxLayoutVersion++;
     GXSetVtxAttrFmt(GXVtxFmt(c.r[3]), GXAttr(c.r[4]), GXCompCnt(c.r[5]), GXCompType(c.r[6]), u8(c.r[7]));
 }
 GXHLE(GXSetVtxAttrFmtv) {
@@ -1087,6 +1096,7 @@ GXHLE(GXSetVtxAttrFmtv) {
         if (list[n++].attr == GX_VA_NULL) break;
     }
     list[n - 1].attr = GX_VA_NULL;
+    sVtxLayoutVersion++;
     GXSetVtxAttrFmtv(GXVtxFmt(c.r[3]), list);
 }
 // Size 0: Aurora sizes the array from the indices each draw uses (patch 0002).
