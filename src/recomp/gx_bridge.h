@@ -45,8 +45,9 @@ int vtxAttrSize(int fmt, int attr);
 unsigned char vtxDesc(int attr);
 // The VAT entry of `attr` in format `fmt` (component count, GXCompType, fraction bits).
 bool vtxAttrFormat(int fmt, int attr, unsigned char& cnt, unsigned char& type, unsigned char& frac);
-// Moves whenever vtxAttrSize/vtxDesc can answer something else (the GXClearVtxDesc, GXSetVtxDesc*
-// and GXSetVtxAttrFmt* HLEs), so their results can be cached against it.
+// Moves exactly when vtxAttrSize/vtxDesc can answer something else (a GXClearVtxDesc, GXSetVtxDesc*
+// or GXSetVtxAttrFmt* HLE that changes the shadowed state; writing the value already shadowed does
+// not move it), so their results can be cached against it.
 unsigned int vtxLayoutVersion();
 // An active TEV stage samples an EFB copy.
 bool samplesCopy();
