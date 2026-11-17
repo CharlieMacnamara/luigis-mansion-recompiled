@@ -549,12 +549,15 @@ void gx::applyAccuracySettings() {
     u32 flags = (r.integerTev ? GX_AURORA_ACCURACY_INT_TEV : 0) | (r.efbColorDepth ? GX_AURORA_ACCURACY_EFB_DEPTH : 0) |
                 (r.efbColorDepth && r.efbBlend6 ? GX_AURORA_ACCURACY_EFB_BLEND : 0) |
                 (r.earlyZAlphaDepth ? GX_AURORA_ACCURACY_EARLY_Z : 0) |
-                // Interpolated presentation replays every frame on the host after the fact: the
-                // per-draw early-Z split cost ~20 ms per replay in the foyer (presentation fell to
-                // ~35 fps); merged split pairs keep it at ~4 ms. Original 30 keeps the exact split.
-                (r.earlyZAlphaDepth && (port::settings().video.matchDisplay || port::settings().video.targetFps > port::kMinFps)
-                     ? GX_AURORA_ACCURACY_EARLY_Z_MERGE
-                     : 0) |
+                // Merged split pairs (Aurora 0182) instead of resetting the draw cache after every
+                // split draw: the two halves are the same, consecutive draws just batch into both.
+                // This was set only above 30 (where a host replay paid for it), so at the game's own
+                // 30 every alpha-tested cut-out became two unbatched draw commands. Foyer on a base
+                // M1 (7-core GPU): 1280x960 15.5 -> 29.6 fps, GPU busy 25 -> 22 ms; the merged form
+                // is what every interpolated session already renders (docs/INTERPOLATION.md, the
+                // 578 px in 345 nursery frames difference from the exact split, and
+                // docs/RENDERING.md "Original 30: render-worker cost of the per-draw early-Z split").
+                (r.earlyZAlphaDepth ? GX_AURORA_ACCURACY_EARLY_Z_MERGE : 0) |
                 (r.textureCopyFilter ? GX_AURORA_ACCURACY_COPY_FILTER : 0);
     // Enhanced lighting turns the 6-bit EFB (and with it 6-bit blending, the dither and the
     // smoothing of 0190) off: its smooth per-pixel and colored-light gradients went through the
