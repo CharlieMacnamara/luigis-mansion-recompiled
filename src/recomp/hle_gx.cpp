@@ -354,13 +354,11 @@ struct VatEntry {
 };
 u8 sDesc[GX_VA_MAX_ATTR] = {};           // GXAttrType per attribute
 VatEntry sVat[GX_MAX_VTXFMT][GX_VA_MAX_ATTR];
-// Bumped when a write to sDesc/sVat (the GXClearVtxDesc, GXSetVtxDesc* and GXSetVtxAttrFmt* HLEs,
-// the only writers) changes what vtxAttrSize/vtxDesc answer: interp keeps a copy of those answers and
-// rebuilds it when this moves (interp_vtx.cpp, layout). A write of the value already shadowed must
-// not bump it: J3D sets the same descriptor list and the same attribute formats for every shape it
-// draws (dozens per game frame), and a bump per write made interp rebuild all 17 attributes of a
-// layout again per draw (macOS sample profile of the guest thread: attrSize 104 samples, vtxAttrSize
-// 17, vtxDesc 20).
+// Bumped when a write to sDesc/sVat changes what vtxAttrSize/vtxDesc answer (gx::vtxLayoutVersion,
+// gx_bridge.h). A write of the value already shadowed must not bump it: J3D sets the same descriptor
+// list and attribute formats for every shape it draws (dozens per game frame), and a bump per write
+// made interp rebuild all 17 attributes of a layout per draw (macOS guest-thread sample profile:
+// attrSize 104 samples, vtxAttrSize 17, vtxDesc 20).
 u32 sVtxLayoutVersion = 0;
 
 int attrSlot(u32 attr) { return attr == GX_VA_NBT ? GX_VA_NRM : attr < GX_VA_MAX_ATTR ? int(attr) : -1; }
@@ -649,7 +647,7 @@ void gx::applyAccuracySettings() {
 // LM_HUD_TRACE=<first>,<last>[,<step>]: for those frames (GXCopyDisp count), every 2D draw, viewport,
 // scissor and texture copy with its guest call chain, to map HUD pieces to game functions.
 static u32 sDiagFrame = 0;
-static const auto sHudTraceRange = [] {
+const auto sHudTraceRange = [] {
     u32 a = ~0u, b = 0, step = 1;
     if (const char* v = std::getenv("LM_HUD_TRACE")) std::sscanf(v, "%u,%u,%u", &a, &b, &step);
     return std::tuple<u32, u32, u32>{a, b, step ? step : 1};
@@ -821,7 +819,7 @@ static bool dlTraceFrameOn() {
     }();
     return sDlFrame >= range.first && sDlFrame <= range.second;
 }
-static FILE* const sDlTrace = [] { const char* p = std::getenv("LM_DL_TRACE"); return p ? std::fopen(p, "w") : nullptr; }();
+FILE* const sDlTrace = [] { const char* p = std::getenv("LM_DL_TRACE"); return p ? std::fopen(p, "w") : nullptr; }();
 static FILE* dlTraceFile() { return sDlTrace != nullptr && dlTraceFrameOn() ? sDlTrace : nullptr; }
 
 u32 copyDispCount();
@@ -1076,9 +1074,7 @@ GXHLE(GXInvalidateTexAll) { GXInvalidateTexAll(); }
 // --- vertex format ----------------------------------------------------------------
 
 GXHLE(GXClearVtxDesc) {
-    bool changed = false;
-    for (u8 d : sDesc) changed |= d != 0;
-    if (changed) {
+    if (std::any_of(sDesc, sDesc + GX_VA_MAX_ATTR, [](u8 d) { return d != 0; })) {
         std::memset(sDesc, 0, sizeof(sDesc));
         sVtxLayoutVersion++;
     }
@@ -1631,13 +1627,12 @@ GXHLE(GXSetDither) {
 GXHLE(GXSetZCompLoc) {
     gxAudit("GXSetZCompLoc %u", c.r[3]); GXSetZCompLoc(GXBool(c.r[3])); }
 GXHLE(GXSetBlendMode) {
-    // Logic ops: where the game uses them (Aurora 0026). The call chain walks the guest stack and
+    // Logic ops: where the game uses them (Aurora 0026). guestChain walks the guest stack and
     // allocates, so it is only built when the audit is on.
-    if (c.r[3] == GX_BM_LOGIC) {
-        if (sGxAuditOn) gxAudit("GXSetBlendMode %u %u %u %u from %s", c.r[3], c.r[4], c.r[5], c.r[6], guestChain(c).c_str());
-    } else {
+    if (c.r[3] == GX_BM_LOGIC && sGxAuditOn)
+        gxAudit("GXSetBlendMode %u %u %u %u from %s", c.r[3], c.r[4], c.r[5], c.r[6], guestChain(c).c_str());
+    else
         gxAudit("GXSetBlendMode %u %u %u %u", c.r[3], c.r[4], c.r[5], c.r[6]);
-    }
     GXSetBlendMode(GXBlendMode(c.r[3]), GXBlendFactor(c.r[4]), GXBlendFactor(c.r[5]), GXLogicOp(c.r[6]));
 }
 GXHLE(GXSetDstAlpha) {

@@ -6,23 +6,20 @@ a full-window pass into `g_resampledFrameBuffer` sized to the present viewport, 
 pass (lib/aurora.cpp) then drew that texture with the copy pipeline over the same rectangle. Both
 rectangles are integral and the same size (`calculate_present_viewport` returns whole pixels,
 `viewport_extent` rounds the same float back), so the blit sampled every texel at its centre and
-wrote it unchanged: a full-window read plus a full-window write per frame for nothing.
-
-At the user's window that is 3360x2100 = 7.06 Mpix, 28.2 MB of read and 28.2 MB of write per
-frame, plus a render pass whose only product was the intermediate. With the CRT chain enabled the
-resample is already skipped (postfx draws the game frame itself, gpu.cpp `postfx::prepare`), which
-is why the profile of the CRT session has no "Present resample" group; with the default
+wrote it unchanged: at the user's window, 7.06 Mpix and 28.2 MB each of read and write per frame,
+plus a pass whose only product was the intermediate. With the CRT chain the resample is already
+skipped (postfx draws the game frame itself, gpu.cpp `postfx::prepare`); with the default
 `crt.enabled = false` (src/port/settings.h) every frame pays it.
 
 The present pass now samples `present_source()` directly with the resampler pipeline
-(`webgpu::draw_present_source`), the same pipeline, sampler, uniforms and UVs the resample pass
-used, so the pixels written are the ones the resample pass produced. The area sampler needs one
-adjustment to stay exact: it derives its source box from the fragment's position in the target,
-and the target is now the whole window instead of a viewport-sized texture, so the shader
-subtracts the viewport origin (new `frame_left`/`frame_top` uniforms). Exactness: the rectangle is
-drawn by the same fragment shader at the same pixel grid, and the removed second sampling was a
-1:1 texel fetch (fp32 coordinate error ~1e-7 against a 1/255 step of 0.002 needed to change a
-byte). The RmlUi full-screen and CRT paths are untouched.
+(`webgpu::draw_present_source`): the same pipeline, sampler, uniforms and UVs the resample pass
+used, so the pixels written are the ones the resample pass produced. The area sampler derives its
+source box from the fragment's position in the target, and the target is now the whole window
+instead of a viewport-sized texture, so the shader subtracts the viewport origin (new
+`frame_left`/`frame_top` uniforms). Exactness: the rectangle is drawn by the same fragment shader
+at the same pixel grid, and the removed second sampling was a 1:1 texel fetch (fp32 coordinate
+error ~1e-7 against the 0.002 step needed to change a byte). The RmlUi full-screen and CRT paths
+are untouched.
 
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
@@ -32,8 +29,8 @@ byte). The RmlUi full-screen and CRT paths are untouched.
      if (canPresent) {
 -      wgpu::BindGroup presentBindGroup;
 -      // Post-process chain (if any) reads the game frame directly; the UI passes below stay unfiltered.
-+      // Post-process chain (if any) reads the game frame directly; the game frame and the UI passes
-+      // below stay unfiltered.
++      // Post-process chain (if any) reads the game frame directly; the game frame and the UI stay
++      // unfiltered.
        const bool postfx = !(rmlBindGroup && !rmlOverlay) && webgpu::postfx::prepare(encoder, viewport);
 -      if (rmlBindGroup && !rmlOverlay) {
 -        presentBindGroup = rmlBindGroup;
@@ -59,9 +56,9 @@ byte). The RmlUi full-screen and CRT paths are untouched.
 +        } else if (postfx) {
 +          webgpu::postfx::draw(pass);
 +        } else {
-+          // 0242: the game frame is resampled straight into this pass. It used to be resampled by
++          // 0242: the game frame is resampled straight into this pass; it used to be resampled by
 +          // its own pass into a viewport-sized texture that this pass then blitted one texel per
-+          // pixel: the blit read and rewrote every window pixel (7.1 Mpix at 3360x2100) for nothing.
++          // pixel.
 +          webgpu::draw_present_source(pass, viewport);
          }
          if (rmlBindGroup && rmlOverlay) {
@@ -81,8 +78,8 @@ byte). The RmlUi full-screen and CRT paths are untouched.
    float frameWidth = 0.f;
    float frameHeight = 0.f;
 +  // 0242: the present viewport's top-left corner in the target (the swap chain texture). The pass
-+  // this shader draws in is the whole window, so the area sampler takes the fragment's position
-+  // relative to the viewport, which is what the old full-window-sized resample target gave it.
++  // covers the whole window, so the area sampler needs the fragment's position relative to the
++  // viewport, which is what the old viewport-sized resample target gave it.
 +  float frameLeft = 0.f;
 +  float frameTop = 0.f;
  };
@@ -193,7 +190,7 @@ byte). The RmlUi full-screen and CRT paths are untouched.
                                      uint32_t content_height) noexcept;
 -const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport);
 +// 0242: draws the game frame (present_source) into the present pass at `viewport`, with the selected
-+// resampler. The caller has set the viewport and scissor to `viewport` on the pass (aurora.cpp's
++// resampler; the caller has set the pass's viewport and scissor to it (aurora.cpp's
 +// set_present_viewport). Replaces a resample pass into a viewport-sized target that the present pass
 +// then blitted one-to-one.
 +void draw_present_source(const wgpu::RenderPassEncoder& pass, const Viewport& viewport);

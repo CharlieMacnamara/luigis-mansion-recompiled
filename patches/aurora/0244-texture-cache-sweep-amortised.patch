@@ -18,35 +18,23 @@ moves forward, and with s_frameCount incremented just before the sweep, expired(
 lastUsedFrame > 600) first holds on the frame lastUsedFrame + 601. So each entry is visited when it
 is due rather than when it is walked:
 
-* CachedTextureEntry carries the frame its check is due (sweepFrame). It lands in the padding
-  before replacementId, so the 155k-entry table does not grow.
-* s_objectCacheSweepQueue is a ring of 1024 due-frame buckets of texObjIds. 1024 is larger than the
-  601-frame deadline, so a ticket always lands in a bucket that has not been processed yet, on the
-  frame it was queued for, and each frame number's bucket is processed exactly once. A ticket is
-  queued when an entry is created (store_cached_texture, which is the only insert path into the
-  table) and again by the visit itself when the entry turned out to still be in use.
-* sweep_object_caches swaps out one bucket and runs find + the unchanged expired() predicate on
-  each ticket. The predicate is evaluated against the live lastUsedFrame, so an entry is evicted on
-  exactly the frame the every-frame walk would have evicted it, not a few frames later: retention
-  and the [mem] "texture objects" curve are unchanged, and no pixel can change, since eviction here
-  is only memory reclamation (an entry that lives longer produces the same image; a fresh resolve
-  would re-create the same texture from the content cache anyway).
-* A ticket whose id another path already evicted (evict_texture_object, invalidate_replacement, a
-  TLUT reload, do_clear_static_texture_cache) finds nothing and is dropped; a ticket older than the
-  entry now cached under the same id fails the sweepFrame check and is dropped. The queue is
-  cleared wherever the map is cleared.
+* CachedTextureEntry carries the frame its check is due (sweepFrame, in the padding before
+  replacementId).
+* s_objectCacheSweepQueue is a ring of 1024 due-frame buckets of texObjIds, larger than the
+  601-frame deadline, so a ticket always lands on a frame that has not been processed yet. A ticket
+  is queued when an entry is created (store_cached_texture, the only insert path) and again by the
+  visit itself when the entry turned out to still be in use; one whose id another path already
+  evicted, or that is older than the entry now cached under the same id, finds nothing and is
+  dropped. The queue is cleared wherever the map is cleared.
+* sweep_object_caches swaps out one bucket and runs find + the unchanged expired() predicate
+  against the live lastUsedFrame, so an entry is evicted on exactly the frame the every-frame walk
+  would have evicted it: retention and the [mem] "texture objects" curve are unchanged, and no
+  pixel can change (eviction here is only memory reclamation).
 
-Per-frame work is now proportional to the entries whose idle window expires on that frame (churn:
-about 260 tickets per frame at 155k entries and a 601-frame window, one find and one comparison
-each) instead of to the table size; the pathological case, every entry due at once, costs the old
-per-frame price once rather than on every frame. The queue holds one u32 per cached entry, about
-620 KB at 155k entries.
-
-What this must not do, and does not: hold an absl iterator across frames (dangling after any growth
-or clear); re-seek an index cursor each frame (same cost as the walk); fall back to a full sweep
-every 64 frames (2.3 ms hitch every two seconds); skip re-reading lastUsedFrame at the visit (that
-would evict an entry that is in use, and the picture would change); or queue on every re-store
-instead of every insert (dead tickets accumulate at the store rate).
+Per-frame work is now proportional to the entries whose idle window expires on that frame (about
+260 tickets per frame at 155k entries and a 601-frame window, one find and one comparison each)
+instead of to the table size; the pathological case, every entry due at once, costs the old
+per-frame price once. The queue holds one u32 per cached entry, about 620 KB at 155k entries.
 
 Verification: `sample` on the same route, texture::end_frame must leave the main-thread stack (305
 samples -> ~0) and [perf] host median must drop by about 2.3 ms when present timing is on; the
@@ -56,68 +44,64 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
 
 --- a/lib/gx/texture.cpp
 +++ b/lib/gx/texture.cpp
-@@ -19,6 +19,8 @@
+@@ -14,11 +14,13 @@
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
  #include <list>
  #include <optional>
  #include <utility>
-+#include <array>
 +#include <vector>
  
  namespace aurora::gx {
  namespace {
-@@ -49,6 +51,11 @@
+@@ -49,6 +51,10 @@
    u32 texDataVersion = 0;
    u32 tlutObjId = 0;
    u32 tlutDataVersion = 0;
-+  // 0244: the frame this entry's sweep ticket is due for. Fires the eviction check for this entry
-+  // (sweep_object_caches) instead of every frame for every entry; a ticket is stale when the id
-+  // was evicted and cached again after it was queued. Fits in the padding before replacementId,
-+  // so the entry stays 48 bytes.
++  // 0244: the frame this entry's sweep ticket is due for (sweep_object_caches), instead of the
++  // entry being checked on every frame. Fits in the padding before replacementId, so the entry
++  // stays 48 bytes.
 +  u32 sweepFrame = 0;
    uint64_t replacementId = 0;
    uint64_t lastUsedFrame = 0;
  };
-@@ -130,6 +137,31 @@
+@@ -130,6 +136,23 @@
  std::atomic<uint64_t> s_pendingCacheClears = 0;
  TextureStats s_stats;
  
-+// 0244: eviction tickets for s_textureObjectCaches, see sweep_object_caches. A ticket is the
-+// texObjId to visit at a frame, queued in the bucket for that frame; every entry in the map has
-+// exactly one ticket pending, for the frame at which the idle timeout first expires it
-+// (lastUsedFrame + ObjectCacheIdleFrames + 1). The ring must be longer than that distance, so a
-+// ticket is never queued into a bucket that has already been processed: the visit lands on the
-+// frame it was queued for. end_frame increments s_frameCount on the line before the sweep and has
-+// no early exit, so every frame number's bucket is processed exactly once.
++// 0244: eviction tickets for s_textureObjectCaches, see sweep_object_caches: the texObjId to visit
++// at a frame, in that frame's bucket. Every entry has exactly one ticket pending, due when its idle
++// timeout first expires it (lastUsedFrame + ObjectCacheIdleFrames + 1). The ring is longer than
++// that distance, so a ticket always lands in a bucket that has not been processed yet, and
++// end_frame increments s_frameCount on the line before the sweep without an early exit, so each
++// frame's bucket is processed exactly once.
 +constexpr uint32_t ObjectCacheSweepRingSize = 1024;
 +constexpr uint64_t ObjectCacheSweepDeadlineFrames = texture::ObjectCacheIdleFrames + 1;
 +std::array<std::vector<u32>, ObjectCacheSweepRingSize> s_objectCacheSweepQueue;
 +
-+// Queuing happens where an entry is created (store_cached_texture) and when a due entry is still
-+// in use; any other path that inserts into s_textureObjectCaches must queue as well, or that entry
-+// would never be swept.
++// Queued where an entry is created (store_cached_texture) and when a due entry is still in use; a
++// new insert path into s_textureObjectCaches must queue here too, or that entry is never swept.
 +void queue_object_cache_sweep(u32 texObjId, CachedTextureEntry& entry) {
 +  entry.sweepFrame = static_cast<u32>(entry.lastUsedFrame + ObjectCacheSweepDeadlineFrames);
 +  s_objectCacheSweepQueue[entry.sweepFrame % ObjectCacheSweepRingSize].push_back(texObjId);
 +}
 +
-+void clear_object_cache_sweep_queue() {
-+  for (auto& bucket : s_objectCacheSweepQueue) {
-+    bucket.clear();
-+  }
-+}
-+
  #if DEBUG
  constexpr bool BuildSourceKeyForDebug = true;
  #else
-@@ -140,6 +172,7 @@
+@@ -140,6 +163,7 @@
  
  void do_clear_static_texture_cache() noexcept {
    s_textureObjectCaches.clear();
-+  clear_object_cache_sweep_queue();
++  s_objectCacheSweepQueue = {};
    s_replacementUsers.clear();
    for (auto& [_, cache] : s_tlutObjectCaches) {
      cache.staticTextureUsers.clear();
-@@ -200,7 +233,8 @@
+@@ -200,7 +224,8 @@
      return;
    }
  
@@ -127,7 +111,7 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
    if (entry.tlutObjId != tlutObjId || entry.replacementId != replacementId) {
      clear_texture_dependency(obj.texObjId, entry);
    }
-@@ -211,6 +245,11 @@
+@@ -211,6 +236,11 @@
    entry.tlutDataVersion = tlutDataVersion;
    entry.replacementId = replacementId;
    entry.lastUsedFrame = s_frameCount;
@@ -139,7 +123,7 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
  
    if (tlutObjId != 0) {
      auto& cache = s_tlutObjectCaches[tlutObjId];
-@@ -470,14 +509,35 @@
+@@ -470,14 +500,31 @@
      return s_frameCount > lastUsedFrame && s_frameCount - lastUsedFrame > texture::ObjectCacheIdleFrames;
    };
  
@@ -149,15 +133,11 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
 -      const CachedTextureEntry entry = it->second;
 -      s_textureObjectCaches.erase(it++);
 -      clear_texture_dependency(texObjId, entry);
-+  // 0244: this used to walk all of s_textureObjectCaches every frame. The table held 143 962 to
-+  // 154 910 entries in the playtest logs ([mem] "texture objects") and the walk cost 2.3 ms of
-+  // host time per presented frame on a base M1 (305 of 2442 main-thread samples inside
-+  // texture::end_frame after gx::fifo::drain() and before gfx::finish(), so nothing overlaps it).
-+  // The walk cannot just be sliced with a cursor: absl::flat_hash_map iterators die on any insert
-+  // that grows the table and on clear(), re-seeking by index costs the walk it saves, and erase
-+  // moves an element from the probe group into the erased slot. So each entry carries the frame
-+  // its check is due (sweepFrame) and is visited then; the same predicate runs on the same
-+  // lastUsedFrame, which only ever moves forward.
++  // 0244: this used to walk all of s_textureObjectCaches every frame: 143 962 to 154 910 entries
++  // ([mem] "texture objects") at 2.3 ms of host time per presented frame on a base M1, 305 of 2442
++  // main-thread samples inside texture::end_frame after gx::fifo::drain and before gfx::finish, so
++  // nothing overlaps it. absl iterators do not survive an insert that grows the table, so each
++  // entry carries the frame its check is due instead.
 +  static std::vector<u32> dueTickets;
 +  dueTickets.clear();
 +  dueTickets.swap(s_objectCacheSweepQueue[s_frameCount % ObjectCacheSweepRingSize]);
@@ -182,11 +162,11 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
      }
    }
  
-@@ -726,6 +786,7 @@
+@@ -726,6 +773,7 @@
  
  void shutdown() noexcept {
    s_textureObjectCaches.clear();
-+  clear_object_cache_sweep_queue();
++  s_objectCacheSweepQueue = {};
    s_tlutObjectCaches.clear();
    s_replacementUsers.clear();
    s_contentCache.clear();

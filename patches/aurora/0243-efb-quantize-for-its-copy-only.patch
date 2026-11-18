@@ -1,13 +1,13 @@
 0243: Quantize the EFB for its copy only, and don't store colour that is overwritten unseen
 
 The 6-bit blend resolve (0176) and the shadow-map caster pass both touch a full target worth of
-pixels that nothing ever reads. Two amounts of work are dropped, pixel for pixel:
+pixels that nothing ever reads. Three amounts of work are dropped, pixel for pixel:
 
 1. The quantize pass's LoadOp was Load (lib/gfx/efb_blend6.cpp, `runPass`). Its fragment shader is
    a full-screen triangle whose output covers every pixel and every sample of the attachment, so
-   the load reads a full target (7.06 MB at the user's 1680x1050) into tile memory and then
-   overwrites all of it. It is Clear now. This applies to all three uses: the single-sampled
-   quantize, the multisampled quantize, and the multisampled store.
+   the load read a full target (7.06 MB at the user's 1680x1050) into tile memory to overwrite all
+   of it. It is Clear now, in all three uses: the single-sampled quantize, the multisampled
+   quantize, and the multisampled store.
 
 2. A pass whose own colour copy is the last reader of its colour: the copy is a GXCopyTex over
    the whole target with clear, so the pass right after it clears the colour completely (0212
@@ -15,11 +15,10 @@ pixels that nothing ever reads. Two amounts of work are dropped, pixel for pixel
    only have to reach the copy, so the resolve quantizes the colour straight into its scratch and
    the copy reads it from there (`efb_blend6::copy_source_over`, used by lib/gfx/encoding.cpp).
    That removes a full-target texture copy (read+write of the target) and the quantized copy back
-   (load+read+store), which nothing would see. Per resolve, traffic at 1680x1050:
-   copy 14.1 + load 7.06 + sample 7.06 + store 7.06 = 35.3 MB before, 7.06 + 7.06 = 14.1 MB after.
-
-   The old resolve also rewrote pixels outside the copy rectangle with quantized values; the colour
-   target keeps its unquantized pixels instead, which the next pass clears without reading.
+   (load+read+store), which nothing would see: per resolve at 1680x1050, 35.3 MB before
+   (copy 14.1 + load 7.06 + sample 7.06 + store 7.06), 14.1 MB after. Pixels outside the copy
+   rectangle keep their unquantized values instead of being rewritten quantized; the next pass
+   clears them without reading.
 
 3. The same knowledge lets the shadow-map caster pass skip its colour store
    (lib/gfx/recording.cpp `resolve_pass_into`): its copy is a Z16 depth copy, the pass after it
@@ -83,8 +82,8 @@ handoff resolves.
  
    const auto runPass = [&](const char* label, const wgpu::TextureView& target, const wgpu::TextureView& resolveTarget,
                             const Pipeline& p, const wgpu::TextureView& src, const wgpu::PassTimestampWrites* writes) {
-+    // 0243: the full-screen triangle covers the attachment, so what it held before this pass is
-+    // never read: Clear keeps the load out of the tile memory's bill (a Load fetches every pixel).
++    // 0243: the full-screen triangle covers every pixel and sample of the attachment, so nothing
++    // reads what it held before: Clear instead of a Load that fetches the whole target.
      const wgpu::RenderPassColorAttachment att{
          .view = target,
          .resolveTarget = resolveTarget,
@@ -93,7 +92,7 @@ handoff resolves.
          .storeOp = wgpu::StoreOp::Store,
      };
      const wgpu::RenderPassDescriptor desc{
-@@ -322,7 +342,19 @@
+@@ -322,7 +342,18 @@
      rp.Draw(3);
      rp.End();
    };
@@ -101,10 +100,9 @@ handoff resolves.
 +  const bool readsColorInPlace =
 +      samples == 1 && pass.copySourceTexture && pass.copySourceView.Get() == color.view.Get();
 +  if (readsColorInPlace && pass.colorClearedAfter) {
-+    // 0243: the pass's own copy is the last reader of its color (the next pass clears the target
++    // 0243: this pass's own copy is the last reader of its color (the next pass clears the target
 +    // completely), so the quantized pixels only have to reach that copy: quantize into the scratch
-+    // and let the copy read it. Saves the target's copy into the scratch (a full-target copy) and
-+    // the quantized copy back, which nothing would see.
++    // and let the copy read it, skipping the target->scratch copy and the quantized copy back.
 +    if (timing) {
 +      tw[0].endOfPassWriteIndex = 1;
 +    }
@@ -116,14 +114,13 @@ handoff resolves.
      const wgpu::TexelCopyTextureInfo dst{.texture = scratch.texture};
 --- a/lib/gfx/efb_blend6.hpp
 +++ b/lib/gfx/efb_blend6.hpp
-@@ -27,6 +27,15 @@
+@@ -27,6 +27,14 @@
  // what is left at the end of the frame.
  void before_op(const wgpu::CommandEncoder& cmd, detail::FramePacket& frame, const detail::RenderPass* next);
  void flush(const wgpu::CommandEncoder& cmd, detail::FramePacket& frame);
 +// 0243: where a pass's own color copy has to read the quantized pixels from, when after_pass left
-+// them in the resolve scratch instead of writing them back into the color target (the pass's color
-+// is cleared unseen by the next one). Empty for any other pass, so the copy uses its own source.
-+// Answers once, for the pass it was prepared for; render worker only.
++// them in the resolve scratch (the pass's color is cleared unseen by the next one). Empty
++// otherwise. Answers once, for the pass it was prepared for; render worker only.
 +struct QuantizedSource {
 +  wgpu::TextureView view;    // sampled by a conversion or filtered copy
 +  wgpu::Texture texture;     // read by a plain texture-to-texture copy
@@ -194,15 +191,14 @@ handoff resolves.
    const auto& targetSize = prevPass.colorAttachments[SceneColorAttachmentIndex].size;
    const auto left = std::clamp<int32_t>(rect.x, 0, static_cast<int32_t>(targetSize.width));
    const auto top = std::clamp<int32_t>(rect.y, 0, static_cast<int32_t>(targetSize.height));
-@@ -948,6 +945,22 @@
+@@ -948,6 +945,21 @@
    const auto bottom = std::clamp<int32_t>(rect.y + rect.height, top, static_cast<int32_t>(targetSize.height));
    const ClipRect clearRect{.x = left, .y = top, .width = right - left, .height = bottom - top};
    const bool fullTarget = left == 0 && top == 0 && right == targetSize.width && bottom == targetSize.height;
 +  const bool fullColorClear = clearColor && clearAlpha && fullTarget;
 +  // 0243: the continuation pass clears this pass's color completely, so its own copy (if it is a
-+  // color copy) is the only reader left. The pixel values then only have to reach that copy
-+  // (efb_blend6 writes them into its scratch), and when the copy reads depth instead, nothing
-+  // reads the color at all: don't store it (0212 drops its 6-bit resolve for the same reason).
++  // color copy) is the only reader left, and when the copy reads depth, nothing reads the color
++  // at all (0212 drops its 6-bit resolve for the same reason).
 +  const bool colorClearedAfter = fullColorClear && !g_recorder.inOffscreen && !prevPass.snapshotColorDst &&
 +                                 !prevPass.colorPostOps;
 +  prevPass.colorClearedAfter = colorClearedAfter;
@@ -217,7 +213,7 @@ handoff resolves.
    if ((clearColor || clearDepth) && !g_recorder.inOffscreen) {
      enhanced::efb_cleared(float(clearRect.width) * float(clearRect.height) /
                                std::max(float(targetSize.width) * float(targetSize.height), 1.f),
-@@ -969,10 +982,11 @@
+@@ -969,10 +981,11 @@
        .hasDepth = prevPass.hasDepth,
        .hasStencil = prevPass.hasStencil,
    };
@@ -225,7 +221,7 @@ handoff resolves.
    for (uint32_t i = 0; i < newPass.colorAttachmentCount; ++i) {
      auto& color = newPass.colorAttachments[i];
      color.loadOp = wgpu::LoadOp::Undefined;
-+    // 0243: the attachments above are the previous pass's; its store choice was for its own end.
++    // 0243: the attachments are the previous pass's; its store choice was for its own end.
 +    color.storeOp = wgpu::StoreOp::Store;
      if (color.semantic == ColorAttachmentSemantic::Normal && clearDepth && fullTarget) {
        color.clear = true;

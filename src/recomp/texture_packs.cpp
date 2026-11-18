@@ -443,9 +443,9 @@ void memReport() {
 }
 
 // LM_TEXPACK_LOG: publishing one interval of replacements (Aurora 0248). A decoded replacement is
-// uploaded on the presenting thread at the end of the frame within a per-frame budget, a large one
-// over several frames; this line is what shows the budget holding (worst frame small, frames over
-// budget non-zero while a big pack texture streams in) and what it cost.
+// uploaded on the presenting thread within a per-frame budget, a large one over several frames; this
+// line is what shows the budget holding (worst frame small, frames over budget non-zero while a big
+// pack texture streams in) and what it cost.
 static void publishReport(double seconds) {
     const auto s = aurora::texture::texture_publish_stats();
     static uint64_t sPrevCompleted = 0, sPrevBytes = 0, sPrevDeferred = 0, sPrevEvictions = 0;

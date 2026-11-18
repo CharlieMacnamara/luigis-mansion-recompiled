@@ -21,36 +21,32 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
 
 --- a/lib/gx/gx.hpp
 +++ b/lib/gx/gx.hpp
-@@ -591,6 +591,13 @@
+@@ -591,6 +591,10 @@
  // coordinates nothing reads. Equal shaders then share one pipeline, and the precache list holds
  // one config per shader instead of one per game state (LM: every ghost fade level was a pipeline).
  void canonicalize_pipeline_config(PipelineConfig& config) noexcept;
-+// 0240: the same, for a caller that already ran build_shader_info on config.shaderConfig. The draw
-+// path builds that info itself (lib/gx/command_processor.cpp) and canonicalisation then walked the
-+// TEV stages, texgens and color channels a second time for the same config: 28 of the 193 samples
-+// the per-draw pipeline lookup took on the FIFO thread in build/test/results/sample_d.txt. `info`
-+// must be the info of the config before canonicalisation; the fields it resets (dstAlpha, enhClass)
-+// do not change the texgens/channels it reports.
++// 0240: the same, for a caller that already built config.shaderConfig's info (the draw path does,
++// lib/gx/command_processor.cpp). `info` must be the info of the config before canonicalisation;
++// the fields canonicalisation resets (dstAlpha, enhClass) do not change what info reports.
 +void canonicalize_pipeline_config(PipelineConfig& config, const ShaderInfo& info) noexcept;
  // 0217: the two pipelines of the early-Z alpha-test split (lib/gx/command_processor.cpp) for a
  // config, when its alpha test can reject (false otherwise). The accuracy flag and the GX
  // z-compare location are the caller's to check.
 --- a/lib/gx/gx.cpp
 +++ b/lib/gx/gx.cpp
-@@ -426,7 +426,11 @@
+@@ -426,7 +426,10 @@
    return g_device.CreateRenderPipeline(&descriptor);
  }
  
 -void canonicalize_pipeline_config(PipelineConfig& config) noexcept {
 +namespace {
-+// 0240: the field fixes canonicalisation always makes, and the validity check that must run before
-+// build_shader_info (an invalid tevStageCount would walk past tevStages). False: the config is
-+// invalid, nothing else is done with it.
++// 0240: the field fixes and the validity check, which must run before build_shader_info (an invalid
++// tevStageCount would walk past tevStages). False: the config is invalid, nothing else is done.
 +bool canonicalize_pipeline_header(PipelineConfig& config) noexcept {
    if (config.dstAlpha != UINT32_MAX && config.dstAlpha != 0) {
      config.dstAlpha = 0xFF; // create_pipeline / to_blend_state only test for UINT32_MAX and 0
    }
-@@ -436,10 +440,15 @@
+@@ -436,10 +439,15 @@
      // class only appended the enhanced uniforms to the struct (last, so nothing before moves).
      sc.enhClass = 0;
    }
@@ -68,13 +64,13 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
    // Texgens: every coordinate the shader generates (sampled, emboss sources) plus any a TEV stage
    // names (the enhanced shadow receiver looks at the previous stage's texgen type).
    auto keepTc = info.sampledTexCoords;
-@@ -467,6 +476,15 @@
+@@ -467,6 +475,15 @@
    }
  }
  
 +void canonicalize_pipeline_config(PipelineConfig& config) noexcept {
-+  // The header first: build_shader_info must see the fixed shaderConfig, and must not run on an
-+  // invalid config. The overload applies the header again, which is idempotent.
++  // build_shader_info reads enhClass (it adds the enhanced uniform), so the header runs first; the
++  // overload applies it again, which is idempotent.
 +  if (!canonicalize_pipeline_header(config)) {
 +    return;
 +  }
@@ -94,15 +90,14 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
  } // namespace aurora::gx
  
  namespace aurora::rmlui {
-@@ -38,6 +39,13 @@
+@@ -38,6 +39,12 @@
  void rebuild_pipeline_cache();
  
  PipelineRef find_pipeline(const gx::PipelineConfig& config, const RenderTargetLayout& layout);
-+// 0240: `shaderInfo` is build_shader_info of config.shaderConfig, which the draw path has already
-+// computed (lib/gx/command_processor.cpp push_gx_draw) for its alpha-test split, bind groups and
-+// uniform. Passing it saves canonicalisation a second TEV/texgen/channel walk over the same config:
-+// 28 of the 193 samples the per-draw pipeline lookup took on the FIFO thread in
-+// build/test/results/sample_d.txt.
++// 0240: `shaderInfo` is build_shader_info of config.shaderConfig, which push_gx_draw
++// (lib/gx/command_processor.cpp) has already built; passing it saves a second walk over the TEV
++// stages, texgens and color channels (28 of the FIFO thread's 193 pipeline-lookup samples,
++// build/test/results/sample_d.txt).
 +PipelineRef find_pipeline(const gx::PipelineConfig& config, const RenderTargetLayout& layout,
 +                          const gx::ShaderInfo& shaderInfo);
  PipelineRef find_pipeline(const clear::PipelineConfig& config, const RenderTargetLayout& layout);
@@ -110,14 +105,13 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
  
 --- a/lib/gfx/pipeline_cache.cpp
 +++ b/lib/gfx/pipeline_cache.cpp
-@@ -580,9 +580,13 @@
+@@ -580,9 +580,12 @@
    }
  }
  
-+// 0240: `cacheKey` is the config's XXH3 in 0217 key form. The draw path has both the canonical
-+// config and its key, so it passes the key in: hashing a whole PipelineConfig twice per draw (here
-+// and in resolve_pipeline) was 77 of the FIFO thread's 2442 samples in
-+// build/test/results/sample_d.txt.
++// 0240: `cacheKey` is xxh3_hash(config, type) - the 0217 key form - which the draw path already has;
++// hashing the same config here and again in resolve_pipeline was 77 of the FIFO thread's 2442
++// samples (build/test/results/sample_d.txt).
  template <typename Config>
 -static bool remember_pipeline_config(ShaderType type, const Config& config, uint32_t firstFrameUsed, bool persist) {
 -  const auto cacheKey = xxh3_hash(config, static_cast<HashType>(type));
@@ -126,7 +120,7 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
    bool changed = false;
    bool isNew = false;
    {
-@@ -596,6 +600,12 @@
+@@ -596,6 +599,12 @@
      enqueue_pipeline_cache_write(make_pipeline_cache_write(type, cacheKey, config, firstFrameUsed));
    }
    return isNew;
@@ -139,7 +133,7 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
  }
  
  static CompiledPipeline create_pending(PendingPipeline& pending);
-@@ -1114,8 +1124,7 @@
+@@ -1114,8 +1123,7 @@
  }
  
  static PipelineRef resolve_pipeline(ShaderType type, const gx::PipelineConfig& config, const RenderTargetLayout& layout,
@@ -149,7 +143,7 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
    const auto runtimeKey = xxh3_hash(layout.key, cacheKey);
    tl_missConfig = &config;
    tl_missLayout = &layout;
-@@ -1133,6 +1142,12 @@
+@@ -1133,6 +1141,12 @@
    return ref;
  }
  
@@ -162,7 +156,7 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
  static PipelineRef resolve_pipeline(ShaderType type, const clear::PipelineConfig& config,
                                      const RenderTargetLayout& layout, PipelinePriority priority) {
    const auto cacheKey = xxh3_hash(config, static_cast<HashType>(type));
-@@ -1940,20 +1955,34 @@
+@@ -1940,20 +1954,34 @@
  static void queue_gx_variants(const gx::PipelineConfig& recorded, uint32_t accuracy, uint32_t enhBits,
                                absl::flat_hash_set<HashType>* seen);
  
@@ -172,8 +166,8 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
 -  gx::canonicalize_pipeline_config(config);
 -  const bool isNew = remember_pipeline_config(ShaderType::GX, config, current_frame(), true);
 -  const auto ref = resolve_pipeline(ShaderType::GX, config, layout, PipelinePriority::Normal);
-+// 0240: the tail of find_pipeline for a canonical config: one hash for both the known-config
-+// bookkeeping and the pipeline key (they used to hash the same config separately).
++// 0240: the tail of find_pipeline for a canonical config: one hash feeds both the known-config
++// bookkeeping and the pipeline key.
 +static PipelineRef find_canonical_gx_pipeline(const gx::PipelineConfig& config, const RenderTargetLayout& layout) {
 +  const auto cacheKey = xxh3_hash(config, static_cast<HashType>(ShaderType::GX));
 +  const bool isNew = remember_pipeline_config(ShaderType::GX, config, current_frame(), true, cacheKey);

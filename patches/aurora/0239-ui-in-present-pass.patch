@@ -2,19 +2,16 @@
 
 The present path ended with two render passes on the swap chain texture: the blit (or postfx
 chain) with LoadOp::Clear, then an "ImGui render pass" with LoadOp::Load + Store that drew the
-UI draw lists over the image the first pass had just written. The second pass loads and stores
-every pixel of the window again for a few thousand UI pixels (the FPS counter, notices, the F1
-menu): 6.6 Mpix of load + store per frame at 1680x988 points on a Retina panel (3360x1976
-pixels), measured at 2.2-2.6 ms per frame with AURORA_GPU_PROFILE=1 on a base M1 (7-core GPU).
-
-The UI is now drawn in the present pass after the blit/postfx and the RmlUi overlay.
-imgui::render sets its own viewport, scissor, pipeline and bind groups for each draw list, and
-returns early when there is no draw data, so nothing else changes. The GPU profile's "ImGui"
-zone is gone; its cost is inside "Present blit".
+UI over the image the first pass had just written. The second pass loaded and stored every pixel
+of the window again for a few thousand UI pixels (the FPS counter, notices, the F1 menu): 6.6
+Mpix at 1680x988 points on a Retina panel (3360x1976 pixels), 2.2-2.6 ms per frame with
+AURORA_GPU_PROFILE=1 on a base M1 (7-core GPU). The UI now goes into the present pass, after the
+blit/postfx and the RmlUi overlay; the GPU profile's "ImGui" zone is gone and its cost is inside
+"Present blit".
 
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
-@@ -682,25 +682,11 @@
+@@ -682,25 +682,8 @@
            pass.SetBindGroup(0, rmlBindGroup, 0, nullptr);
            pass.Draw(3);
          }
@@ -37,11 +34,8 @@ zone is gone; its cost is inside "Present blit".
 -        const auto pass = encoder.BeginRenderPass(&renderPassDescriptor);
 -        pass.SetViewport(0.f, 0.f, static_cast<float>(webgpu::g_graphicsConfig.surfaceConfiguration.width),
 -                         static_cast<float>(webgpu::g_graphicsConfig.surfaceConfiguration.height), 0.f, 1.f);
-+        // The UI is drawn in this pass instead of a second pass with LoadOp::Load on the swap chain
-+        // texture: that pass loaded and stored the whole window again (6.6 Mpix on a Retina panel,
-+        // 2.2-2.6 ms per frame on a 7-core M1 at 1680x988, measured with AURORA_GPU_PROFILE) to
-+        // draw a few thousand UI pixels over an image this pass had just written. imgui::render
-+        // sets its own viewport, scissor, pipeline and bind groups per draw list.
++        // 0239: safe here because imgui::render sets its own viewport, scissor, pipeline and bind
++        // groups for each draw list.
          imgui::render(pass, imguiDrawData);
          pass.End();
        }

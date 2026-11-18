@@ -350,11 +350,10 @@ bool tab(const char* name) {
     return ImGui::BeginTabItem(name, nullptr, select ? ImGuiTabItemFlags_SetSelected : 0);
 }
 
-// "Match window" (resolution_scale 0): the window's own size in points, one game pixel per point.
-// Aurora's 0 is the drawable's pixels; on a Retina panel SDL's drawable is twice the points in each
-// direction, so the default 1280x960 window rendered 2560x1920, 4x the pixels (docs/RENDERING.md
-// "Resolution"). A 1x display is unchanged; a user who wants the drawable's pixels picks a fixed
-// Nx from the slider. This is the picture the same window gives on a 1x display.
+// "Match window" (resolution_scale 0): one game pixel per window point. Aurora's 0 is the drawable's
+// pixels, and on a Retina panel SDL's drawable is twice the points in each direction, so the default
+// 1280x960 window rendered 2560x1920, 4x the pixels (docs/RENDERING.md "Resolution"). A 1x display is
+// unchanged; a user who wants the drawable's pixels picks a fixed Nx from the slider.
 static float matchWindowScale() {
     const AuroraWindowSize ws = aurora_get_window_size();
     return ws.height > 0 ? float(ws.height) / 480.0f : 0.0f;
@@ -365,13 +364,14 @@ void applyResolution() {
     VISetFrameBufferScale(rs > 0 ? float(rs) : matchWindowScale());
 }
 
-// Keeps "match window" following a resize (aurora would keep a fixed scale while the window grows).
-// Also reports the render size in use: aurora's start-up line prints the window's size before the
-// port applies the resolution setting.
+// Keeps "match window" following a resize (aurora would keep a fixed scale while the window grows),
+// and reports the render size in use: aurora's start-up line prints the window's size before the port
+// applies the resolution setting.
 static void syncMatchWindow() {
     static int sApplied = -1;
     static u32 sLoggedW = 0, sLoggedH = 0;
     const int rs = port::settings().video.resolutionScale;
+    // Two SDL size queries (no allocation): the same call that follows a resize, once per frame.
     const AuroraWindowSize ws = aurora_get_window_size();
     if (ws.fb_width != sLoggedW || ws.fb_height != sLoggedH) {
         sLoggedW = ws.fb_width;
@@ -1553,7 +1553,7 @@ void visualsTab() {
         int& rs = v.resolutionScale;
         char label[64];
         if (rs <= 0) {
-            // The buffer actually in use (match window: the window's size in points).
+            // The buffer in use: for "match window", the window's size in points.
             const AuroraWindowSize ws = aurora_get_window_size();
             std::snprintf(label, sizeof(label), "Match window (%u x %u)", ws.fb_width, ws.fb_height);
         } else {

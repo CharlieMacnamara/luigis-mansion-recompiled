@@ -147,13 +147,12 @@ struct ShadowLight {
 };
 
 // --- per-tape host state (recycled) ---------------------------------------------
-// pairTapes gives each tape one array per kind it follows across game frames (worldStep, worldTurn,
-// worldAxis, worldTumble, worldErratic, groupSnap, vertStep below): one entry per patch, written by
-// the replays. Two tapes cannot share a block -- replayPair reads a's entries while it writes b's,
-// and the queue can replay an older pair than the newest (sQueue) -- so a block goes back to this
-// pool when the tape that owns it is destroyed, and the next tape takes the smallest free block with
-// room for its patches. Every tape allocated all seven per game frame: 18 malloc + 39 free samples
-// inside endTape (sample_d.txt).
+// pairTapes gives each tape one array per kind it follows across game frames (the world* fields and
+// vertStep below), one entry per patch, written by the replays. Two tapes cannot share a block --
+// replayPair reads a's entries while it writes b's, and the queue can replay an older pair than the
+// newest (sQueue) -- so a block returns to this pool when its tape is destroyed, and the next tape
+// takes the smallest free one with room for its patches. Every tape allocated all seven per game
+// frame: 18 malloc + 39 free samples inside endTape (sample_d.txt).
 struct FreeArray {
     void* data = nullptr;
     u32 capacity = 0;  // elements
@@ -321,12 +320,11 @@ u32 usSince(std::chrono::steady_clock::time_point& t) {
 }
 
 // A key -> value table whose entries live for one game frame (the occurrence counters of a scope or
-// value, pairTapes' key indexes): each entry carries the generation it was written in and an entry of
-// an older generation reads as absent, so a new tape bumps the generation instead of clearing the
-// table and rehashing all the nodes it held (the clears of sValOcc/sTagOcc and pairTapes' rebuild took
-// 96 + 60 + 43 samples of the guest thread, sample_d.txt). Only tables that are probed by key, never
-// iterated, are stamped. Entries of keys that are never seen again (a freed particle's) are dropped
-// once the table holds a few tapes' worth, which keeps it bounded and makes that clear rare.
+// value, pairTapes' key indexes): each entry carries the generation it was written in and an older
+// generation reads as absent, so a new tape bumps the generation instead of clearing the table and
+// rehashing its nodes (those clears took 96 + 60 + 43 samples of the guest thread, sample_d.txt).
+// Only tables probed by key, never iterated, are stamped. Keys never seen again are dropped once the
+// table holds a few tapes' worth, which keeps it bounded and makes that clear rare.
 template <class V>
 class GenTable {
 public:
@@ -335,24 +333,24 @@ public:
         bool fresh;  // just created: V{}
     };
     Found entry(u64 key) {
-        auto [it, added] = rows_.try_emplace(key);
+        auto [it, added] = rows.try_emplace(key);
         Entry& e = it->second;
-        if (!added && e.gen == gen_) return {e.val, false};
-        e.gen = gen_;
+        if (!added && e.gen == gen) return {e.val, false};
+        e.gen = gen;
         e.val = V{};
         return {e.val, true};
     }
     const V* find(u64 key) const {
-        const auto it = rows_.find(key);
-        return it != rows_.end() && it->second.gen == gen_ ? &it->second.val : nullptr;
+        const auto it = rows.find(key);
+        return it != rows.end() && it->second.gen == gen ? &it->second.val : nullptr;
     }
-    void reserve(size_t n) { rows_.reserve(n); }
+    void reserve(size_t n) { rows.reserve(n); }
     // The next game frame: everything written so far reads as absent.
     void nextFrame(size_t cap) {
-        if (rows_.size() > cap) rows_.clear();
-        if (++gen_ == 0) {  // wrapped: 0 is the generation of a never-written entry
-            rows_.clear();
-            gen_ = 1;
+        if (rows.size() > cap) rows.clear();
+        if (++gen == 0) {  // wrapped: 0 is the generation of a never-written entry
+            rows.clear();
+            gen = 1;
         }
     }
 
@@ -361,8 +359,8 @@ private:
         u32 gen = 0;
         V val{};
     };
-    std::unordered_map<u64, Entry> rows_;
-    u32 gen_ = 1;
+    std::unordered_map<u64, Entry> rows;
+    u32 gen = 1;
 };
 
 // --- guest side (guest thread only) ---
@@ -962,7 +960,7 @@ void pairTapes(const Tape& a, Tape& b) {
     setPooled(b.worldErratic, nPatches);
     setPooled(b.groupSnap, nPatches);
     setPooled(b.vertStep, 3 * nPatches);
-    const float kUnknownStep = std::nanf("");
+    const float kUnknownStep = std::nanf("");  // once: nanf parses its tag on every call
     for (u32 i = 0; i < 3 * nPatches; i++) b.vertStep[i].store(kUnknownStep, std::memory_order_relaxed);
     for (u32 i = 0; i < nPatches; i++) {
         b.worldStep[i].store(-1.0f, std::memory_order_relaxed);
@@ -973,7 +971,7 @@ void pairTapes(const Tape& a, Tape& b) {
         b.groupSnap[i].store(0, std::memory_order_relaxed);
     }
     // The pairing tables below outlive the tape: a key seen only in an older game frame reads as
-    // absent (GenTable), so nothing here is cleared and rehashed per game frame.
+    // absent (GenTable), so none of them is cleared and rehashed per game frame.
     static GenTable<s32> byKey;
     byKey.nextFrame(4 * a.patches.size() + 4096);
     byKey.reserve(a.patches.size() * 2);
@@ -1678,8 +1676,8 @@ void beginTape() {
     sBase = 0;
     const size_t lastKeys = sLastTape ? sLastTape->patches.size() : 0;
     // endTape moves the staging vectors into the tape, which leaves them with no capacity: without a
-    // hint every game frame grows them from nothing again (a few thousand patches: 10+ reallocations
-    // and copies each). The previous tape's sizes are the best guess and only capacity changes.
+    // hint every game frame grows them from nothing again (10+ reallocations for a few thousand
+    // patches). The previous tape's sizes are the best guess.
     if (sLastTape) {
         const Tape& last = *sLastTape;
         sPatches.reserve(lastKeys);
@@ -1719,7 +1717,7 @@ void beginTape() {
     std::fill(std::begin(sLastPosMtx), std::end(sLastPosMtx), -1);
     sLastProj = -1;
     // A new tape: every key belongs to another game frame, so the occurrence counters of the one just
-    // captured read as absent (GenTable; a few thousand keys, cleared and rehashed per frame before).
+    // captured read as absent (GenTable).
     sTagOcc.nextFrame(4 * lastKeys + 4096);
     sValOcc.nextFrame(4 * lastKeys + 4096);
     sVirtBase = 0;
@@ -4407,12 +4405,12 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
         // stretched into long straight sticks (user clips, 0a5e5f2: tape 160 a 0.05 / 0.34, tape 165
         // a 0.67); switching the whole hose (2f69188) detached it from Luigi's hand.
         {
-            // Per instance of this tape: its members, the jump vote, and the five policies
-            // (snap / force / fast / skin / tear below). Kept across presents with a generation stamp
-            // like GenTable: clearing the tables per present threw away every instance's member list,
-            // reallocated it as the members went in, and freed five sets' nodes that the next present
-            // allocated again (replayPair runs twice per game frame at 60 Hz). `live` is what this
-            // present touched, in first-touch order; the loops that iterate it take no order from it.
+            // Per instance of this tape: its members, the jump vote and the five policies (snap /
+            // force / fast / skin / tear below). Kept across presents with a generation stamp like
+            // GenTable: clearing the tables per present reallocated every instance's member list and
+            // freed five sets' nodes that the next present allocated again (replayPair runs twice per
+            // game frame at 60 Hz). `live` is what this present touched, in first-touch order; the
+            // loops that iterate it take no order from it.
             struct GroupRec {
                 std::vector<u32> members;
                 u32 voters = 0, jumped = 0;
@@ -4454,8 +4452,8 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                 s32 j;
                 M34 wa, wb;
                 float dist;
-                float step;  // placeStep of (wa, wb) about `centre`: the instance's median and the
-                             // member's own classification both need it, they asked twice
+                float step;         // placeStep(wa, wb) about `centre`: the instance median and the
+                                    // member's own classification both need it
                 const f32* centre;  // drawCentre(b, patches[i]): pure in (b, patch)
                 f32 cb[3];  // where its geometry is in b (world; the slot's vertex centre, else the origin)
             };
@@ -4473,7 +4471,7 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                 f32 va[12], vb[12];
                 for (int k = 0; k < 12; k++) va[k] = val(*a, a->patches[j], k), vb[k] = val(b, p, k);
                 Member m{i, j};
-                m.centre = drawCentre(b, p);  // (a lower_bound over b.slotCentres, then b.bundleCentre)
+                m.centre = drawCentre(b, p);
                 compose(vp->ia.data(), va, m.wa.data());
                 compose(vp->ib.data(), vb, m.wb.data());
                 m.dist = viewDist(vb, m.centre);
@@ -4495,7 +4493,6 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                     static std::vector<float> st;
                     st.clear();
                     for (const u32 m : idx) {
-                        // The same pair's step, kept: the member loop below classifies on it.
                         members[m].step = placeStep(members[m].wa.data(), members[m].wb.data(), members[m].centre);
                         st.push_back(members[m].step);
                     }
@@ -4515,17 +4512,16 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                 ds.clear();
                 for (const u32 m : idx)
                     ds.push_back(std::hypot(members[m].cb[0] - med[0], members[m].cb[1] - med[1], members[m].cb[2] - med[2]));
-                static std::vector<float> sorted;  // (a fresh vector per instance per present reallocated each time)
+                static std::vector<float> sorted;
                 sorted.assign(ds.begin(), ds.end());
                 std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
                 const float spread = sorted[sorted.size() / 2];
                 for (size_t k = 0; k < idx.size(); k++)
                     if (ds[k] > std::max(250.0f, 4.0f * spread)) outlier[idx[k]] = 1;
             }
-            // Per instance: (members whose place jumped, members that voted). A real jump of an
-            // instance (a respawn, a teleport) moves most of its members alike; one of 49 jumping is a
-            // stray matrix and switches nothing (Luigi's J3D instance: one member's first erratic step
-            // after a quiet spell switched all of Luigi, sweep B).
+            // A real jump of an instance (a respawn, a teleport) moves most of its members alike; one
+            // of 49 jumping is a stray matrix and switches nothing (Luigi's J3D instance: one member's
+            // first erratic step after a quiet spell switched all of Luigi, sweep B).
             // Test aid LM_GROUP_LOG=<file>: per tape (its first in-between replay), every model instance of 4
             // or more paired members: members, outliers, erratic (now / held), voters, jumped, fast, skin,
             // sheared flips, members without partner, the members' source range, and the policy taken
@@ -4578,7 +4574,7 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                 const float prev = a->worldStep ? a->worldStep[j].load(std::memory_order_relaxed) : -1.0f;
                 const float dist = members[mi].dist;
                 const f32* const centre = members[mi].centre;
-                const float step = members[mi].step;  // (placeStep about `centre`, computed per instance above)
+                const float step = members[mi].step;
                 // (Recorded here too: a switched instance skips the per-matrix path that records it.)
                 if (b.worldStep && b.worldStep[i].load(std::memory_order_relaxed) < 0.0f)
                     b.worldStep[i].store(step, std::memory_order_relaxed);
@@ -4615,12 +4611,10 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                     if (held > 0 || now) continue;
                 }
                 const bool near = blendableWorld(wa.data(), wb.data(), dist, prev, prevTurn, p.tumble, centre);
-                // blendableWorld's tests before the distance check do not look at dist or the previous
-                // step, and its limit is max(200, 0.5*dist, 2*prev + 60) against the second call's
-                // 5e8: while both of the first call's extra terms stay inside that (dist < 1e9,
-                // 2*prev + 60 <= 5e8), "near" implies "any distance" and the second decompose and
-                // placeStep would be wasted. (A NaN distance or a step past the bound makes the first
-                // limit exceed the second's, so the second call is made as before.)
+                // blendableWorld's limit is max(200, 0.5*dist, 2*prev + 60) against the second call's
+                // 5e8: while dist < 1e9 and 2*prev + 60 <= 5e8, "near" implies "any distance" and the
+                // second call would repeat the decompose and placeStep for nothing. (A NaN distance or
+                // a step past the bound makes the first limit exceed the second's: call it, as before.)
                 bool anyDist = true;
                 if (!near || !(dist < 1e9f) || 2.0f * prev + 60.0f > 5e8f)
                     anyDist = blendableWorld(wa.data(), wb.data(), 1e9f, -1.0f, prevTurn, p.tumble, centre);
@@ -4715,8 +4709,6 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
             // Linear only for a skinned instance (some matrix sheared or flat) with a fast turn: rigid
             // parts (the water's bubbles, which spin) keep their own rigid blend (entrywise, a part
             // turning half a turn shrank to a sliver: the bubbles faded between game frames).
-            // (The two passes over the instance tables are the old fastGroups/skinGroups and
-            // tearGroups/snapGroups loops: they only look at flags set above, never at each other's.)
             u32 snaps = 0, forced = 0;
             for (const u64 g : live) {
                 GroupRec& r = groupRec(g);
@@ -4977,9 +4969,8 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
             }
             bool ok;
             // drawCentre is pure in (b, patch) — a lower_bound over b.slotCentres, then the centre of
-            // the draw's vertices — and the paths below asked for it up to four times for one patch
-            // (placeStep, viewDist, blendableWorld, the own-camera pivot): ask once. Only position
-            // matrices use it, so nothing else pays for it.
+            // the draw's vertices — and the paths below ask for it up to four times per patch; ask
+            // once. Only position matrices use it.
             const f32* const ctr = p.kind == Kind::PosMtx ? drawCentre(b, p) : nullptr;
             const ViewPair* pivotVp = nullptr;  // a spinner / tumbler: its drawn centre is moved in a straight line
             if (p.kind == Kind::PosMtx && p.count == 12 && p.role == 0 && p.view < sViewToA.size() && sViewToA[p.view] == s32(q.view)) {
@@ -5087,11 +5078,10 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
             static const bool sOwnPivot = !sScrewBlend || std::getenv("LM_OWNCAM_PIVOT") != nullptr;
             if (sOwnInstances && sOwnPivot && p.ownCamera && p.kind == Kind::PosMtx && p.count == 12 && p.role == 0 && !forced &&
                 ctr) {  // (the vertices of its own slot when known: hose-jump SlotCentres)
-                const f32* c = ctr;
                 f32 pa[3], pb[3], have[3];
-                xform34(va, c, pa);
-                xform34(vb, c, pb);
-                xform34(out, c, have);
+                xform34(va, ctr, pa);
+                xform34(vb, ctr, pb);
+                xform34(out, ctr, have);
                 for (int r = 0; r < 3; r++) out[4 * r + 3] += pa[r] + (pb[r] - pa[r]) * alpha - have[r];
                 sOwnPivoted++;
             }

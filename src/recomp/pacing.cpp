@@ -432,35 +432,32 @@ double median(const std::deque<double>& d) {
 
 // --- refresh hold (LM_PACING_KEEP_REFRESH=0 restores the even rate) ------------------------------
 // On a fixed-refresh display a target at or above the refresh can only be shown at the refresh or
-// at half of it (60 or 30 on a 60 Hz panel). The governor lowers the rate to the period actually
-// achieved even for a near miss (the playtest's heavy rooms: 15 of 60 frames late in 1 s, 17.1 ms
-// achieved against a 16.7 ms budget -> 56.7 fps -> divisor 2), which trades 60 fps motion for an
-// even 30. With this option the refresh is kept while the governor's limit (the achieved period
-// + 3%) is under 1.15x the refresh, and given up only above 1.20x: the dead band is the
-// hysteresis, because the floor a drop leaves behind is 0.97x the limit that caused it (1.164x
-// there, very nearly the achieved period) and equal thresholds would alternate 60/30 once a
-// second. A room the log shows at 19.5-20.2 ms (limit 1.20-1.25x) still halves as it does today.
-// On by default: the user's playtest log (build/test/results/sweep_094112.log, 30 min, 1680x988)
-// has 22 slowdowns, 13 of them near misses (achieved 16.3-17.2 ms against a 16.7 ms budget) and 8 of
-// the 11 windows that sat at 30 fps were measured under the GPU budget; together they were 180 s of
-// the session at half rate. LM_PACING_KEEP_REFRESH=0 restores the even-30 behaviour.
+// at half of it (60 or 30 on a 60 Hz panel), and the governor halves it even for a near miss (17.1 ms
+// achieved against a 16.7 ms budget is 56.7 fps -> divisor 2): 60 fps motion traded for an even 30.
+// The refresh is kept while the governor's limit (the achieved period + 3%) stays under 1.15x the
+// refresh, and given up above 1.20x. The dead band is the hysteresis: a drop leaves a floor at 0.97x
+// the limit that caused it (1.164x there, very nearly the achieved period), so equal thresholds
+// would alternate 60/30 once a second. A room at 19.5-20.2 ms (limit 1.20-1.25x) still halves.
+// On by default: the user's playtest log (build/test/results/sweep_094112.log, 30 min, 1680x988) has
+// 22 slowdowns, 13 of them near misses (achieved 16.3-17.2 ms against a 16.7 ms budget), and 8 of the
+// 11 windows that sat at 30 fps were measured under the GPU budget: 180 s of the session at half rate.
 const bool sKeepRefresh = [] { const char* v = std::getenv("LM_PACING_KEEP_REFRESH"); return !(v && *v == '0'); }();
 constexpr double kKeepRefreshEnter = 1.15;
 constexpr double kKeepRefreshLeave = 1.20;
 bool sKeepHolding = false;  // the refresh is being kept over a slowdown
 
-// Set by the divisor decision (below), reported by the governor's log: the divisor is 1 because the
-// refresh was kept, not because the governor stopped limiting.
+// Reported by the governor's log: the divisor is 1 because the refresh was kept, not because the
+// governor stopped limiting.
 bool keepRefreshHolding();
 
 // --- LM_DIP_LOG=1: what the pacer counted in a second that missed a slot ---------------------------
-// The [pacing] line ("15 of 60 frames late in 1 s, 17.1 ms achieved vs 16.7 ms") says that the rate
-// was missed but not which frames were slow, on which schedule, or whether the late start was a
-// hitch (a load or a compile) or a miss. Present timing is Windows only (presentTimingAvailable()
-// is false on macOS), so this has to work from the timer alone: the start intervals the governor
-// judges, and each presented frame's host time (the begin..end figure of the LM_PACING_LOG cpu
-// column). The GPU cost of recent frames is added when present timing exists. One line a second,
-// only for seconds with a missed slot, so a playtest log stays readable.
+// The [pacing] line ("15 of 60 frames late in 1 s, 17.1 ms achieved vs 16.7 ms") says the rate was
+// missed but not which frames were slow, on which schedule, or whether a late start was a hitch (a
+// load or a compile) or a miss. Present timing is absent where Dawn cannot report GPU completion, so
+// this works from the timer alone: the start intervals the governor judges, and each presented
+// frame's host time (the begin..end figure of the LM_PACING_LOG cpu column). The GPU cost of recent
+// frames is added when present timing exists. One line a second, only for seconds with a missed
+// slot, so a playtest log stays readable.
 struct Dip {
     u32 misses = 0, late = 0, hitches = 0;
     double worst = 0;           // s: the worst start interval judged in this second (a miss or a hitch)
@@ -521,10 +518,10 @@ void governFrame(Clock::time_point start, double expected, double target, bool s
     while (!g.intervals.empty() && start - g.intervals.front().t > std::chrono::milliseconds(1000)) g.intervals.pop_front();
     if (iv > std::max(3.0 * expected, expected + 0.05)) {
         g.hitches++;  // a load or compile: not a sign the PC cannot hold the rate
-        // Name it: the playtest's remaining dips were 100-235 ms single frames and the log could not
+        // Name it: the playtest's remaining dips were 100-235 ms single frames, and the log could not
         // say whether they were a room load, a shader compile or the host being starved. The phase is
-        // what main.cpp set before the frame (see setPhase), the guest frame count says where in the
-        // route it happened, and the previous frame's GPU cost bounds a GPU stall.
+        // what main.cpp set before the frame (setPhase), and the guest frame count says where in the
+        // route it happened.
         static u32 sLogged = 0;
         if (sLogged < 64) {  // a run's first hitches are the informative ones; keep logs bounded
             sLogged++;
@@ -635,9 +632,8 @@ void perfReport() {
         stat(p.worker, w, sizeof(w));
         stat(p.gpu, g, sizeof(g));
         const double fps = p.presents > 1 && p.last > p.first ? double(p.presents - 1) / (p.last - p.first) : 0.0;
-        // The capability number: what the slowest stage costs per frame, independent of the display.
-        // A 60 Hz panel caps the presented rate, so this is the only place a playtest log shows the
-        // headroom left (e.g. GPU 8.4 ms => 119 fps).
+        // What the slowest stage costs per frame, independent of the display: a 60 Hz panel caps the
+        // presented rate, so this is the only figure that shows the headroom left (e.g. 8.4 ms).
         std::vector<float> cost;
         cost.reserve(p.host.size());
         for (size_t i = 0; i < p.host.size(); i++) cost.push_back(std::max({p.host[i], p.worker[i], p.gpu[i]}));
@@ -798,7 +794,6 @@ void waitFrameAhead(u64 frame) {
 }  // namespace
 
 namespace {
-// (LM_DIP_LOG, above.)
 const char* modeName() {
     switch (sMode) {
         case Mode::Grid: return "grid";
@@ -911,7 +906,7 @@ void beforeFrame() {
         const u32 n0 = minDivisor(minPeriod, refresh);
         u32 n = u32(std::max(1.0, std::ceil(std::max(minPeriod, need) / refresh - 0.02)));
         n = std::min<u32>(std::max(n, n0), 4);
-        // (LM_PACING_KEEP_REFRESH, above: a near miss keeps the refresh instead of halving it.)
+        // (refresh hold, above: a near miss keeps the refresh instead of halving it.)
         if (sKeepRefresh && n > 1 && n0 == 1) {
             if (!sKeepHolding && need <= refresh * kKeepRefreshEnter) sKeepHolding = true;
             else if (sKeepHolding && need > refresh * kKeepRefreshLeave) sKeepHolding = false;

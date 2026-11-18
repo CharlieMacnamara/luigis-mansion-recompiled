@@ -6,30 +6,24 @@ In a PIC build each of those reads is a call into dyld; `_tlv_get_addr` was 4.4 
 thread's samples in a macOS `sample` profile of the port (build/test/results/sample_d.txt, 69 of the
 thread's 107 such samples), in both presentation modes.
 
-The two variables are one thread_local object now, so recording() does one lookup instead of two and
-returns the same Recording it did before: tRecording.own is the thread's own recording, and
-tRecording.joined is what join_recording (0235) sets. begin/end display list, the join, init's reset
-and the pos/in-display-list queries all read the same object as before, and nothing else about the
-recording changes.
-
-An initial-exec TLS model would remove the lookup, but Darwin has only the TLV model: clang emits the
-same TLV bootstrap call for __attribute__((tls_model("initial-exec"))) (and for a shared-library
-build of aurora a forced model can fail to allocate a thread's TLS block). Hoisting the pointer out of
-a batch would have to happen in the port's per-word write path, outside this patch.
+The two variables are one thread_local object now, so recording() does one lookup instead of two:
+tRecording.own is the thread's own recording and tRecording.joined what join_recording (0235) sets,
+and begin/end display list, the join, init's reset and the pos/in-display-list queries read the same
+values as before. An initial-exec model would remove the lookup, but Darwin has only the TLV model
+(clang emits the TLV bootstrap call for tls_model("initial-exec") too), and hoisting the pointer out
+of a batch belongs in the port's per-word write path, outside this patch.
 
 --- a/lib/gx/fifo.hpp
 +++ b/lib/gx/fifo.hpp
-@@ -20,11 +20,19 @@
+@@ -20,11 +20,17 @@
    uint32_t size = 0;
    uint32_t pos = 0;
  };
 -extern thread_local Recording tOwnRecording;
 -extern thread_local Recording* tJoinedRecording;
-+// 0241: the thread's own recording and the one it joined (0235), in one thread_local: a PIC
-+// thread_local read is a call into dyld (_tlv_get_addr), recording() is read once per GX word the
-+// guest writes (lib/dolphin/gx/GXVert.cpp GXCmd1u8/16/32, where the guest thread spent 4.4 % of its
-+// samples in build/test/results/sample_d.txt), and one object is one lookup instead of two. Darwin
-+// has no initial-exec model: clang emits the TLV bootstrap call for tls_model("initial-exec") too.
++// 0241: one thread_local so recording(), which the guest write path calls once per GX word
++// (lib/dolphin/gx/GXVert.cpp GXCmd1u8/16/32), is one dyld lookup (_tlv_get_addr) instead of two:
++// 4.4 % of the guest thread's samples in build/test/results/sample_d.txt.
 +struct ThreadRecording {
 +  Recording own;
 +  Recording* joined = nullptr; // 0235: the recording another thread began, while this thread joins it

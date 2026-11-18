@@ -124,11 +124,10 @@ void use(int slot, u32 idxLo, u32 idxEnd, u32 extra) {
     std::vector<u8>& d = sSnaps[cmd.snap].data;
     if (extent > d.size()) {  // copy what this draw reads beyond the copy so far, as it is now
         const u32 old = u32(d.size());
-        // The tape takes this buffer at the end of the game frame (vtxEndTape moves it into the
-        // tape's array copies), so every frame it starts empty and grows through the frame's draws
-        // that share the snapshot: each growth reallocated and re-copied everything appended so far
-        // (~456 KiB of copies per game frame). A little headroom keeps the next few draws' growth in
-        // place; the size and contents are those of the plain resize.
+        // The tape takes this buffer at the end of the game frame (vtxEndTape), so it starts empty
+        // and grows through the frame's draws that share the snapshot: each growth re-copied
+        // everything appended so far (~456 KiB per game frame). The headroom keeps the next draws'
+        // growth in place; size and contents are those of the plain resize.
         if (d.capacity() < extent) d.reserve(extent + extent / 4);
         d.resize(extent);
         std::memcpy(d.data() + old, hostp(b.guest) + old, extent - old);
@@ -136,12 +135,11 @@ void use(int slot, u32 idxLo, u32 idxEnd, u32 extra) {
 }
 
 // What the current GX desc/format state makes of format `fmt`: bytes and GXAttrType per attribute,
-// and the vertex size. It holds exactly what gx::vtxAttrSize and gx::vtxDesc return; both are pure
-// functions of the layout state, which only the GXClearVtxDesc/GXSetVtxDesc*/GXSetVtxAttrFmt* HLEs
-// (hle_gx) change, each bumping gx::vtxLayoutVersion, so an entry is rebuilt once the version has
-// moved. It exists because the capture path asked for all 17 attributes of every draw, from
-// vertexSize and again from scanVertices: scanVertices is the hottest leaf in the process (363
-// samples in a macOS `sample` profile of the guest thread), attrSize 104 more.
+// and the vertex size. Both are pure in the layout state, which only the GXClearVtxDesc /
+// GXSetVtxDesc* / GXSetVtxAttrFmt* HLEs change (each bumping gx::vtxLayoutVersion), so an entry is
+// rebuilt once the version has moved. The capture path asked for all 17 attributes of every draw,
+// from vertexSize and again from scanVertices: scanVertices is the hottest leaf in the process
+// (363 samples in a macOS `sample` profile of the guest thread), attrSize 104 more.
 struct VtxLayout {
     int size[GX_VA_TEX7 + 1];  // bytes per attribute, -1 unknown (as gx::vtxAttrSize)
     u8 desc[GX_VA_TEX7 + 1];   // its GXAttrType (as gx::vtxDesc)

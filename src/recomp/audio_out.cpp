@@ -100,9 +100,9 @@ public:
             const float* h0 = &mTable[size_t(ph) * kTaps];
             const float* h1 = h0 + kTaps;
             const float* x = &mHist[(i0 - (kZero - 1)) * mCh];
-            // One accumulator per channel rather than a read-modify-write of the output vector:
-            // x and the output can alias as far as the compiler knows, so the old form could not
-            // keep the partial sums in registers. Same products, same order of additions.
+            // One accumulator per channel rather than a read-modify-write of the output vector: x and
+            // the output can alias as far as the compiler knows, so the old form could not keep the
+            // partial sums in registers. Same products, same order of additions.
             float acc[kMaxChannels] = {};
             for (int j = 0; j < kTaps; j++) {
                 const float h = h0[j] + (h1[j] - h0[j]) * a;
@@ -179,10 +179,10 @@ struct Wav {
 };
 
 std::mutex sM;
-// The per-block side data (centre / surround buses for discrete layouts) has its own lock,
-// sSideM: outTagBlock runs on a guest thread (Jac_imixcopy), so it must never wait behind sM,
-// which the AI DMA thread holds across the resampler, the limiter and the SDL calls. sSideM is
-// only ever held for one copy of one block. See docs/AUDIO.md "AI output and pacing".
+// The per-block side data (centre / surround buses for discrete layouts) has its own lock, sSideM:
+// outTagBlock runs on a guest thread (Jac_imixcopy), so it must never wait behind sM, which the AI
+// DMA thread holds across the resampler, the limiter and the SDL calls. sSideM is only ever held for
+// one copy of one block. See docs/AUDIO.md "AI output and pacing".
 std::mutex sSideM;
 SDL_AudioStream* sStream = nullptr;
 bool sTried = false;
@@ -280,9 +280,8 @@ void outSetPaused(bool paused) {
 bool outPaused() { return sPaused.load(); }
 
 void outTagBlock(u32 dac, u32 bufL, u32 frames) {
-    // Called on a guest thread, from Jac_imixcopy (hle_audio.cpp): build the block outside the
-    // lock and reuse the buffer, so the publish is one copy with no allocation and the AI DMA
-    // thread's work can never turn into guest time (see the sSideM note above).
+    // Called on a guest thread, from Jac_imixcopy (hle_audio.cpp): fill a reused buffer outside the
+    // lock, then publish it with one copy (sSideM above).
     static thread_local std::vector<SideSample> v;
     v.resize(frames);
     if (!dspSideData(bufL, v.data(), frames)) return;

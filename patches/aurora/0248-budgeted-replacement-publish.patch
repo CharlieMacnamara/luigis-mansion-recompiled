@@ -30,12 +30,10 @@ What is rendered once a replacement is published, the replacement cache and its 
 (set_replacement_cache_budget), the order replacements are chosen in, and the one
 invalidate_replacement + invalidate_bindings per completed replacement are unchanged: the same
 pixels, and the same cache behaviour, only the upload is spread over frames.
-
-texture_publish_stats() (TexturePublishStats) reports what the port needs to prove that on the next
-playtest: replacements completed, bytes published, frames that ended with work left, the worst
-single frame (bytes and the time publishing took on the presenting thread), the queue behind the
-budget, the bytes still in flight, eviction count. The port logs it as the [texpack] line behind
-LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
+texture_publish_stats() (TexturePublishStats) reports what proves that on the next playtest
+(replacements completed, bytes published, frames that ended with work left, the worst single frame
+and its time on the presenting thread, the queue behind the budget, bytes in flight, evictions); the
+port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
 
 --- a/include/aurora/texture.hpp
 +++ b/include/aurora/texture.hpp
@@ -164,7 +162,7 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
    auto [magFilter, _] = wgpu_filter_mode(texObj.mag_filter());
 --- a/lib/gfx/texture_replacement.cpp
 +++ b/lib/gfx/texture_replacement.cpp
-@@ -148,13 +148,46 @@
+@@ -148,13 +148,42 @@
  std::deque<LoadJob> s_highPriorityJobs;
  std::deque<LoadJob> s_lowPriorityJobs;
  std::deque<LoadCompletion> s_workerCompletions;
@@ -177,16 +175,12 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
  bool s_workersPaused = false;
  uint32_t s_workerCountOverride = 0;
 +
-+// 0248: publishing a decoded replacement. The whole mip chain used to be uploaded in one frame, on
-+// the presenting thread (gx::texture::end_frame -> process_streaming -> write_texture), under a
-+// per-frame budget whose first publish of the frame was exempt from its own limit: a 4096x4096 pack
-+// texture (21 MB as BC7 with its mips, 85 MB as RGBA8) went up whole in the frame it finished
-+// decoding. That is a 3 s stall per large texture when the pack is first used in a room (LM
-+// playtest sweep_094112.log: 2911, 3013, 2174 and 1787 ms host frames, no pack: none). A publish now
-+// spends at most ReplacementPublishBudgetBytes per frame and continues on the next frame, a row range
-+// at a time, and its handle joins the replacement cache only when the last row is written, so no draw
-+// ever samples a partly written texture: the drawn texture is the game's own until then, exactly as
-+// for a replacement that has not finished loading.
++// 0248: publishing a decoded replacement. The whole mip chain used to go up in one frame, on the
++// presenting thread, under a budget whose first publish of the frame was exempt from its own limit
++// (a 3 s stall per 4096x4096 pack texture, LM playtest sweep_094112.log). Now a publish spends at
++// most ReplacementPublishBudgetBytes per frame, a row range at a time, and its handle joins the
++// replacement cache only when the last row is written, so no draw ever samples a partly written
++// texture: the game's own is drawn until then, as for a replacement still loading.
 +struct PendingPublish {
 +  EntryLoadSnapshot entry;
 +  gfx::ConvertedTexture texture;
@@ -199,8 +193,8 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
 +};
 +std::optional<PendingPublish> s_publish; // host thread (process_streaming)
 +
-+// For texture_publish_stats (the port's [texpack] line, which may read them from another thread):
-+// plain atomics. s_publishQueued/InFlightBytes are snapshotted by the host thread each frame.
++// For texture_publish_stats (the port's [texpack] line, read from another thread): plain atomics.
++// s_publishQueued/InFlightBytes are snapshotted by the host thread each frame.
 +std::atomic<uint64_t> s_publishCompleted = 0;
 +std::atomic<uint64_t> s_publishBytesTotal = 0;
 +std::atomic<uint64_t> s_publishDeferredFrames = 0;
@@ -212,7 +206,7 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
  
  const ReplacementEntry* find_selected_entry_locked(const ReplacementKey& key) noexcept;
  ReplacementEntry* find_entry_locked(const ReplacementKey& key, uint64_t id) noexcept;
-@@ -881,6 +914,9 @@
+@@ -881,6 +910,9 @@
      s_workersPaused = false;
    }
    s_readyPublishes.clear();
@@ -222,7 +216,7 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
  }
  
  void queue_full_load(const EntryLoadSnapshot& entry) {
-@@ -925,20 +961,35 @@
+@@ -925,20 +957,35 @@
    return s_pendingFullLoads.size();
  }
  
@@ -267,7 +261,7 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
      if (mipBytes > UINT64_MAX - total) {
        return UINT64_MAX;
      }
-@@ -947,20 +998,20 @@
+@@ -947,20 +994,20 @@
    return total;
  }
  
@@ -283,8 +277,8 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
    return entry.kind == EntryKind::Virtual ? entry.virtualPath : io::fs_path_to_string(entry.path);
  }
  
-+// Keeps the worst-case values texture_publish_stats reports per interval (only called on frames that
-+// published something, from the presenting thread).
++// Keeps the worst case texture_publish_stats reports per interval (called on frames that published,
++// from the presenting thread).
 +void update_max(std::atomic<uint64_t>& target, uint64_t value) noexcept {
 +  uint64_t current = target.load(std::memory_order_relaxed);
 +  while (value > current && !target.compare_exchange_weak(current, value, std::memory_order_relaxed)) {}
@@ -297,7 +291,7 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
    const auto label = entry.label.empty() ? fmt::format("TextureReplacement {}", entry.id) : entry.label;
    const wgpu::Extent3D size{
        .width = replacement.width,
-@@ -988,7 +1039,9 @@
+@@ -988,7 +1035,9 @@
    auto handle = std::make_shared<gfx::TextureRef>(std::move(texture), std::move(textureView), wgpu::TextureView{}, size,
                                                    replacement.format, replacement.mips, gfx::InvalidTextureFormat);
    handle->isReplacement = true;
@@ -308,7 +302,7 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
    return handle;
  }
  
-@@ -1041,6 +1094,7 @@
+@@ -1041,6 +1090,7 @@
      const uint64_t id = cache == s_cacheByKey.end() ? 0 : cache->second.id;
      erase_cache_locked(key);
      if (id != 0) {
@@ -316,13 +310,13 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
        gx::texture::invalidate_replacement(id);
        gx::texture::invalidate_bindings();
      }
-@@ -1877,6 +1931,22 @@
+@@ -1877,6 +1927,22 @@
    }
    return gfx::texture_replacement::has_replacement(*obj_);
  }
 +
-+// 0248: for the port's [texpack] line, which logs from the host thread; every value is an atomic the
-+// publishing thread wrote, so no lock is taken here.
++// 0248: for the port's [texpack] line (host thread); every value is an atomic the publishing thread
++// wrote, so no lock is taken here.
 +TexturePublishStats texture_publish_stats() {
 +  TexturePublishStats stats;
 +  stats.completed = s_publishCompleted.load(std::memory_order_relaxed);
@@ -339,7 +333,7 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
  } // namespace aurora::texture
  
  namespace aurora::gfx::texture_replacement {
-@@ -2008,50 +2078,141 @@
+@@ -2008,50 +2074,137 @@
    }
  
    StreamingStats stats;
@@ -426,13 +420,9 @@ LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md).
 +      }
 +      const auto rows = static_cast<uint32_t>(std::min<uint64_t>(rowsFit, uint64_t{layout.rows} - s_publish->nextRow));
 +      if (!s_publish->handle) {
-+        // The texture object is created once, with the first row range: an allocation, not a cost that
-+        // scales with the chain. No draw can reach it until the last range is written.
++        // Created once, with the first row range: an allocation, not a cost that scales with the
++        // chain, and no draw can reach it until the last range is written.
 +        s_publish->handle = create_converted_texture_handle(s_publish->entry, s_publish->texture, false);
-+        if (!s_publish->handle) {
-+          unwritable = true;
-+          break;
-+        }
 +      }
 +      gfx::write_texture_rows(*s_publish->handle, s_publish->texture.data.data() + s_publish->offset,
 +                              s_publish->nextMip, s_publish->nextRow, rows);

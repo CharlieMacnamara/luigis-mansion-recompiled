@@ -31,7 +31,7 @@ int envInt(const char* name, int def) {
 
 const int sEnvEnabled = envInt("LM_EFB_RAM", -1);
 const bool sLog = std::getenv("LM_COPY_LOG") != nullptr;
-// Read once (this is asked once or twice per guest frame).
+// Test aid LM_DUMP_EXIT=1: quit once the LM_SHOT or LM_FRAME_DUMP range is written (automated runs).
 const bool sDumpExit = envInt("LM_DUMP_EXIT", 0) != 0;
 
 // A named one-off dump (requestNamedDump): written by the next guest frame.

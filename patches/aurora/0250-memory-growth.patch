@@ -12,12 +12,11 @@
   replays tapes, and the replay state slots lose the destination too), copy-texture cache entries
   not copied into for 1800 frames are dropped, and beyond 128 destinations the least recently
   copied go. Byte buffers no tracked copy uses are released.
-* Shader modules: Dawn keeps a module's parsed shader program (Tint, ~1 MB for a GX shader) while
-  anything outside Dawn references the module, and only builds it for a shader it compiles (not
-  for one loaded from its cache). 0227's session-long module cache so kept every module compiled
-  on a cache miss: a cold start held 2.1 GB (default settings) to 8 GB (Enhanced lighting at 120
-  fps), slowed the compile down and made the exit take minutes. The cache keeps the
-  latest 384 modules and is released whenever no pipeline is left to build.
+* Shader modules: 0227's session-long module cache kept every module compiled on a cache miss, and
+  Dawn holds a module's parsed shader program (Tint, ~1 MB for a GX shader) while anything outside
+  Dawn references it: a cold start held 2.1 GB (default settings) to 8 GB (Enhanced lighting at 120
+  fps), slowed the compile down and made the exit take minutes. The cache keeps the latest 384
+  modules and is released whenever no pipeline is left to build.
 
 --- /dev/null
 +++ b/include/aurora/mem_stats.h
@@ -420,17 +419,15 @@
  #include <mutex>
  
  namespace aurora::gx {
-@@ -21,14 +23,43 @@
+@@ -21,14 +23,41 @@
  // Tint parse/validation (about a quarter of a cached pipeline's creation time); the pipelines of
  // one shader for other blend/depth/cull states, render targets and the alpha pre-pass reuse it.
  // Only modules that compiled are kept. The pipelines hold their modules anyway.
 +//
-+// 0250 (LM issue #34): Dawn keeps a module's parsed shader program (Tint, ~1 MB for a GX shader)
-+// while anything outside Dawn references the module, and creates it only for a shader it has to
-+// compile (not for one loaded from its cache). Kept for the whole session, a cold start's modules
-+// held 2.1 GB (default settings) and more with Enhanced lighting's variants. The cache now keeps
-+// the most recent MaxCachedModules modules (a shader's variants are queued together) and is
-+// released whenever no pipeline is left to build.
++// 0250 (LM issue #34): Dawn builds a module's parsed shader program (Tint) only for a shader it
++// has to compile, not for one loaded from its cache, and holds it while anything outside Dawn
++// references the module - so a session-long cache kept every module a cold start compiled. Bounded
++// here, and released whenever no pipeline is left to build.
 +constexpr size_t MaxCachedModules = 384;
  static std::mutex g_moduleMutex;
  static absl::flat_hash_map<HashType, wgpu::ShaderModule> g_modules;
@@ -455,7 +452,7 @@
 +  }
 +}
 +
-+// 0250: for aurora_mem_stats.
++// 0250: cache sizes for aurora_mem_stats.
 +void shader_module_mem_stats(AuroraMemStats& out) noexcept {
 +  std::lock_guard lock{g_moduleMutex};
 +  out.shaderModules = g_modules.size();
@@ -464,7 +461,7 @@
  gfx::CompiledPipeline create_pipeline(const PipelineConfig& config, const gfx::RenderTargetLayout& layout) {
    ZoneScoped;
    const auto hash = xxh3_hash(layout.key, xxh3_hash(config, static_cast<HashType>(gfx::ShaderType::GX)));
-@@ -51,8 +82,18 @@
+@@ -51,8 +80,18 @@
        if (!gfx::pop_shader_error_scope("GX shader")) {
          return wgpu::RenderPipeline{};
        }
@@ -494,13 +491,14 @@
  #include "../gfx/recording.hpp"
  #include "../gfx/tex_palette_conv.hpp"
  #include "../gfx/texture_convert.hpp"
-@@ -10,6 +12,7 @@
+@@ -10,7 +12,8 @@
  #include <absl/container/flat_hash_set.h>
  #include <tracy/Tracy.hpp>
  #include <xxhash.h>
 +#include <aurora/mem_stats.h>
  
  #include <algorithm>
+ #include <array>
  #include <atomic>
 @@ -805,9 +808,79 @@
      store_cached_texture(obj, handle, tlut.tlutObjId, tlut.tlutDataVersion, replacementId);

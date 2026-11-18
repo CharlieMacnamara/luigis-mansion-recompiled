@@ -1,15 +1,23 @@
+0251: summarise a texture pack's mip size mismatches instead of one warning per level
+
+A replacement whose mip levels were authored for another texture size logged a warning per skipped
+level; a 4K pack against the retail sizes made 391 of the 397 warning lines of a 57-minute playtest
+(build/test/results/pr_real.log), hiding everything else the log had to say. The first mismatch
+keeps its file name and sizes; the rest are counted, and clear_replacements (shutdown) prints one
+line with the number of levels, the number of replacements and the distinct sizes the game asked
+for.
+
 diff --git a/lib/gfx/texture_replacement.cpp b/lib/gfx/texture_replacement.cpp
 index afe4862..6736a7b 100644
 --- a/lib/gfx/texture_replacement.cpp
 +++ b/lib/gfx/texture_replacement.cpp
-@@ -660,6 +660,73 @@ struct VirtualTextureSource {
+@@ -660,6 +660,72 @@ struct VirtualTextureSource {
    std::optional<gfx::ConvertedTexture> load_mip() { return decode(); }
  };
  
-+// 0251: a replacement whose mip levels were authored for another texture size logs one line per
-+// skipped level; a 4K pack against the retail sizes made 391 of the 397 warning lines of a 57-minute
-+// playtest (build/test/results/pr_real.log). The first keeps its file and its sizes, the rest are
-+// counted here and reported once, when the registry is cleared at shutdown.
++// 0251: a replacement whose mip levels were authored for another texture size. The first mismatch
++// keeps its file and sizes; the rest are counted here and reported once, when the registry is
++// cleared at shutdown.
 +constexpr size_t kMipMismatchExpectedShown = 4;
 +
 +struct MipSizeMismatches {
@@ -76,7 +84,7 @@ index afe4862..6736a7b 100644
  template <typename Source>
  std::optional<gfx::ConvertedTexture> load_encoded_replacement(Source&& src) noexcept {
    auto base = src.load_base();
-@@ -694,8 +761,7 @@ std::optional<gfx::ConvertedTexture> load_encoded_replacement(Source&& src) noex
+@@ -694,8 +760,7 @@ std::optional<gfx::ConvertedTexture> load_encoded_replacement(Source&& src) noex
        if (!lvl.has_value()) {
          Log.warn("texture_replacement: could not load mip {}", src.mip_name());
        } else {
@@ -86,12 +94,12 @@ index afe4862..6736a7b 100644
        }
  
        break;
-@@ -1631,6 +1697,9 @@ void clear_replacements() {
+@@ -1631,6 +1696,9 @@ void clear_replacements() {
      gx::clear_static_texture_cache();
    }
    wait_for_virtual_reads(waitStates);
-+  // 0251: one line for the session instead of one warning per skipped mip level. clear_replacements
-+  // is only reached from shutdown, so this is the last point the counts can be complete.
++  // 0251: one line for the session instead of one warning per skipped level; clear_replacements is
++  // only reached from shutdown, so the counts are complete here.
 +  print_mip_size_mismatch_summary();
  }
  

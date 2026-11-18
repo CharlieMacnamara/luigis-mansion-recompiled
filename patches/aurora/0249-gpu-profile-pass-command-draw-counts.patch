@@ -3,8 +3,8 @@
 A playtest log shows GPU ms per pass and a per-frame "xN" count per pass, but not the totals, so a
 change that removes passes or draws had no number to prove it with. The AURORA_GPU_PROFILE text
 line now ends with ", passes/frame N, commands/frame N, draws/frame N", accumulated only while the
-text profile is on (counts_enabled() is one predictable branch per encoded pass otherwise, and the
-per-pass command walk only runs inside it).
+text profile is on: counts_enabled() is one predictable branch per encoded GX pass otherwise, and
+the per-pass command walk only runs inside it.
 
 No behaviour change: the pass is encoded exactly as before; only counters are incremented.
 
@@ -14,9 +14,9 @@ No behaviour change: the pass is encoded exactly as before; only counters are in
  void frame_begin(const wgpu::CommandEncoder& encoder);
  void frame_end(const wgpu::CommandEncoder& encoder);
  void after_submit();
-+// Counts for a frame's encoded passes, commands and draws (0249 counter, kept without the pass-skip):
-+// printed by the AURORA_GPU_PROFILE text line so a change in passes/draws per frame can be proven.
-+// Free when the text profile is off.
++// 0249: counts for a frame's encoded GX passes, their commands and draws, printed by the
++// AURORA_GPU_PROFILE text line so a change in passes/draws per frame can be proven. Free when the
++// text profile is off.
 +bool counts_enabled();
 +void note_encoded_pass(uint32_t commands, uint32_t draws);
  const wgpu::PassTimestampWrites* pass_writes(std::string_view name);
@@ -71,7 +71,7 @@ No behaviour change: the pass is encoded exactly as before; only counters are in
  
    auto pass = cmd.BeginRenderPass(&renderPassDescriptor);
    render_pass(pass, frame, passInfo);
-+  if (webgpu::gpu_prof::counts_enabled()) {  // free when AURORA_GPU_PROFILE is off
++  if (webgpu::gpu_prof::counts_enabled()) {
 +    uint32_t draws = 0;
 +    for (const auto& command : passInfo.commands) {
 +      draws += command.type == CommandType::Draw || command.type == CommandType::CustomDraw ? 1u : 0u;
