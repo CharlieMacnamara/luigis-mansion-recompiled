@@ -429,6 +429,52 @@ double median(const std::deque<double>& d) {
     return v[v.size() / 2];
 }
 
+// --- refresh hold (LM_PACING_KEEP_REFRESH=0 restores the even rate) ------------------------------
+// On a fixed-refresh display a target at or above the refresh can only be shown at the refresh or
+// at half of it (60 or 30 on a 60 Hz panel). The governor lowers the rate to the period actually
+// achieved even for a near miss (the playtest's heavy rooms: 15 of 60 frames late in 1 s, 17.1 ms
+// achieved against a 16.7 ms budget -> 56.7 fps -> divisor 2), which trades 60 fps motion for an
+// even 30. With this option the refresh is kept while the governor's limit (the achieved period
+// + 3%) is under 1.15x the refresh, and given up only above 1.20x: the dead band is the
+// hysteresis, because the floor a drop leaves behind is 0.97x the limit that caused it (1.164x
+// there, very nearly the achieved period) and equal thresholds would alternate 60/30 once a
+// second. A room the log shows at 19.5-20.2 ms (limit 1.20-1.25x) still halves as it does today.
+// On by default: the user's playtest log (build/test/results/sweep_094112.log, 30 min, 1680x988)
+// has 22 slowdowns, 13 of them near misses (achieved 16.3-17.2 ms against a 16.7 ms budget) and 8 of
+// the 11 windows that sat at 30 fps were measured under the GPU budget; together they were 180 s of
+// the session at half rate. LM_PACING_KEEP_REFRESH=0 restores the even-30 behaviour.
+const bool sKeepRefresh = [] { const char* v = std::getenv("LM_PACING_KEEP_REFRESH"); return !(v && *v == '0'); }();
+constexpr double kKeepRefreshEnter = 1.15;
+constexpr double kKeepRefreshLeave = 1.20;
+bool sKeepHolding = false;  // the refresh is being kept over a slowdown
+
+// Set by the divisor decision (below), reported by the governor's log: the divisor is 1 because the
+// refresh was kept, not because the governor stopped limiting.
+bool keepRefreshHolding();
+
+// --- LM_DIP_LOG=1: what the pacer counted in a second that missed a slot ---------------------------
+// The [pacing] line ("15 of 60 frames late in 1 s, 17.1 ms achieved vs 16.7 ms") says that the rate
+// was missed but not which frames were slow, on which schedule, or whether the late start was a
+// hitch (a load or a compile) or a miss. Present timing is Windows only (presentTimingAvailable()
+// is false on macOS), so this has to work from the timer alone: the start intervals the governor
+// judges, and each presented frame's host time (the begin..end figure of the LM_PACING_LOG cpu
+// column). The GPU cost of recent frames is added when present timing exists. One line a second,
+// only for seconds with a missed slot, so a playtest log stays readable.
+struct Dip {
+    u32 misses = 0, late = 0, hitches = 0;
+    double worst = 0;           // s: the worst start interval judged in this second (a miss or a hitch)
+    std::vector<float> host;    // ms: each presented frame's host time
+    Clock::time_point since{};  // start of the rate-limit window
+    u32 slowdowns = 0;          // sGov.slowdowns at the last line
+} sDip;
+const bool sDipOn = [] { const char* v = std::getenv("LM_DIP_LOG"); return v && *v == '1'; }();
+
+void dipReset() {
+    sDip.misses = sDip.late = sDip.hitches = 0;
+    sDip.worst = 0;
+    sDip.host.clear();
+}
+
 // --- rate governor ---------------------------------------------------------------------------------
 // Decides whether the PC sustains the target from what actually happens on screen, not from a cost
 // estimate. The old rule (period >= p90 of the measured frame cost x 1.08 over 45 frames) failed in
@@ -474,6 +520,10 @@ void governFrame(Clock::time_point start, double expected, double target, bool s
     while (!g.intervals.empty() && start - g.intervals.front().t > std::chrono::milliseconds(1000)) g.intervals.pop_front();
     if (iv > std::max(3.0 * expected, expected + 0.05)) {
         g.hitches++;  // a load or compile: not a sign the PC cannot hold the rate
+        if (sDipOn) {
+            sDip.hitches++;
+            sDip.worst = std::max(sDip.worst, iv);
+        }
         g.judgeFrom = std::max(g.judgeFrom, start + std::chrono::milliseconds(1000));
         g.intervals.clear();
         return;
@@ -491,6 +541,10 @@ void governFrame(Clock::time_point start, double expected, double target, bool s
     // period shrinks every frame: judging the last second against the newest one counted on-time
     // frames as late and locked a 90 fps target at 20-45 fps).
     g.intervals.push_back({start, iv, iv > expected * 1.08, iv > expected * 1.25});
+    if (sDipOn) {
+        if (iv > expected * 1.08) sDip.late++;
+        if (iv > expected * 1.25) sDip.misses++, sDip.worst = std::max(sDip.worst, iv);
+    }
     size_t late = 0, misses = 0;
     for (const auto& i : g.intervals) {
         late += i.late ? 1 : 0;
@@ -513,8 +567,9 @@ void governFrame(Clock::time_point start, double expected, double target, bool s
         const double achieved = k ? sum / k : iv;
         const double lim = std::max({achieved * 1.03, expected * 1.05, g.limit});
         log("[pacing] frame rate not sustained (%zu of %zu frames late in 1 s, %zu by >25%%; %.1f ms achieved vs %.1f ms): "
-            "limited to %.1f fps",
-            late, n, misses, achieved * 1000.0, expected * 1000.0, 1.0 / lim);
+            "limited to %.1f fps%s",
+            late, n, misses, achieved * 1000.0, expected * 1000.0, 1.0 / lim,
+            keepRefreshHolding() ? " (refresh kept: near miss; LM_PACING_KEEP_REFRESH=0 for the even rate)" : "");
         g.limit = lim;
         g.floor = lim * 0.97;
         g.floorUntil = start + std::chrono::seconds(10);
@@ -593,6 +648,8 @@ float sVrrHz = 0;
 char sStatus[128] = "";
 std::deque<Clock::time_point> sStarts;
 bool sPacing = false;
+
+bool keepRefreshHolding() { return sKeepHolding && sMode == Mode::Fifo; }
 
 bool detectVrr(float hz) {
     if (hz != sVrrHz) {
@@ -715,6 +772,54 @@ void waitFrameAhead(u64 frame) {
 }
 }  // namespace
 
+namespace {
+// (LM_DIP_LOG, above.)
+const char* modeName() {
+    switch (sMode) {
+        case Mode::Grid: return "grid";
+        case Mode::Vblank: return "vblank";
+        case Mode::Fifo: return "fifo";
+        case Mode::Off: return "off";
+    }
+    return "?";
+}
+
+void dipReport() {
+    if (!sDipOn) return;
+    Dip& d = sDip;
+    const auto now = Clock::now();
+    if (d.since == Clock::time_point{}) d.since = now;
+    if (now - d.since < std::chrono::seconds(1)) return;
+    d.since = now;
+    const u32 slow = sGov.slowdowns - d.slowdowns;
+    d.slowdowns = sGov.slowdowns;
+    if (d.misses == 0 && d.hitches == 0) {
+        dipReset();
+        return;
+    }
+    // The host time of the second's frames (the figure the frame's own CPU work shows; the GPU
+    // time of recent frames is added when present timing exists, since the host alone cannot tell
+    // a GPU-bound frame from a late start).
+    double med = 0, worstHost = 0;
+    if (!d.host.empty()) {
+        const size_t mid = d.host.size() / 2;
+        std::nth_element(d.host.begin(), d.host.begin() + mid, d.host.end());
+        med = d.host[mid];
+        worstHost = *std::max_element(d.host.begin(), d.host.end());
+    }
+    char gpu[64] = "";
+    const double gpuMed = median(sGpuCost) * 1e3;
+    if (gpuMed > 0) std::snprintf(gpu, sizeof(gpu), ", GPU %.1f ms median", gpuMed);
+    const double target = frame::targetFps() > 0 ? 1.0 / double(frame::targetFps()) : 0.0;
+    log("[dip] %u misses in 1 s, worst %.1f ms, median %.1f ms, limit %.1f fps, divisor %u, target %.1f ms "
+        "(mode %s, %s, %u late, %u hitches, %u slowdowns, host max %.1f ms%s)",
+        d.misses, d.worst * 1e3, med, sGov.limit > 0 ? 1.0 / sGov.limit : (target > 0 ? 1.0 / target : 0.0), sDivisor,
+        target * 1e3, modeName(), presentTimingAvailable() ? "present timing" : "timer only", d.late, d.hitches, slow,
+        worstHost, gpu);
+    dipReset();
+}
+}  // namespace
+
 void beforeFrame() {
     // The host thread waits for each frame's scheduled start (SDL_DelayPrecise); at normal priority
     // that wait overslept by ~10 ms about once in 5 minutes (the thread not scheduled back in time
@@ -723,6 +828,7 @@ void beforeFrame() {
     (void)sPriority;
     cpu::report();
     pollTimings();
+    dipReport();
     perfReport();
     mem::report();
     vblankFollowWindow();
@@ -780,6 +886,12 @@ void beforeFrame() {
         const u32 n0 = minDivisor(minPeriod, refresh);
         u32 n = u32(std::max(1.0, std::ceil(std::max(minPeriod, need) / refresh - 0.02)));
         n = std::min<u32>(std::max(n, n0), 4);
+        // (LM_PACING_KEEP_REFRESH, above: a near miss keeps the refresh instead of halving it.)
+        if (sKeepRefresh && n > 1 && n0 == 1) {
+            if (!sKeepHolding && need <= refresh * kKeepRefreshEnter) sKeepHolding = true;
+            else if (sKeepHolding && need > refresh * kKeepRefreshLeave) sKeepHolding = false;
+            if (sKeepHolding) n = 1;
+        }
         sDivisor = n;
         base = double(n0) * refresh;
         period = double(n) * refresh;
@@ -915,6 +1027,8 @@ void afterFrame() {
     // (begun: the frame's start after any scheduling wait; the CPU part is begin..end)
     if (sPacing && !sStarts.empty()) r.begun = sStarts.back();
     if (!sPacing) r.begun = r.started;
+    // (LM_DIP_LOG: the frame's host time, the only per-frame cost left when present timing is off.)
+    if (sDipOn && sPacing) sDip.host.push_back(float(secs(r.ended - r.begun) * 1e3));
     if (sLog) {
         const interp::PresentInfo pi = interp::lastPresent();
         r.tape = pi.bSeq;
