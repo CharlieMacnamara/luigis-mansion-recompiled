@@ -735,10 +735,10 @@ bool keepWarmAvailable() { return presentTimingAvailable(); }
 // wait costs frames (same scene, 60 target: 51.5-56.4 fps with the limit, 59.8-60.0 without), so
 // the completion record stays on for [perf] and keep-warm while the limit stays off there.
 bool frameAheadAvailable() {
-#if defined(_WIN32)
-    return presentTimingAvailable();
-#else
+#if defined(__APPLE__)
     return false;
+#else
+    return presentTimingAvailable();
 #endif
 }
 
