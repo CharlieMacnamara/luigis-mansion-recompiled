@@ -1,6 +1,7 @@
 #include "recomp/pacing.h"
 #include "recomp/mem_report.h"
 
+#include "port/crash_handler.h"
 #include "port/settings.h"
 #include "recomp/cpu_qos.h"
 #include "recomp/frame.h"
@@ -520,6 +521,17 @@ void governFrame(Clock::time_point start, double expected, double target, bool s
     while (!g.intervals.empty() && start - g.intervals.front().t > std::chrono::milliseconds(1000)) g.intervals.pop_front();
     if (iv > std::max(3.0 * expected, expected + 0.05)) {
         g.hitches++;  // a load or compile: not a sign the PC cannot hold the rate
+        // Name it: the playtest's remaining dips were 100-235 ms single frames and the log could not
+        // say whether they were a room load, a shader compile or the host being starved. The phase is
+        // what main.cpp set before the frame (see setPhase), the guest frame count says where in the
+        // route it happened, and the previous frame's GPU cost bounds a GPU stall.
+        static u32 sLogged = 0;
+        if (sLogged < 64) {  // a run's first hitches are the informative ones; keep logs bounded
+            sLogged++;
+            log("[hitch] %.1f ms at a %.1f ms target (%u guest frames, phase \"%s\"%s)", iv * 1e3, expected * 1e3,
+                frame::guestFrames(), port::phase() ? port::phase() : "?",
+                sGpuCost.empty() ? "" : ", last GPU cost");
+        }
         if (sDipOn) {
             sDip.hitches++;
             sDip.worst = std::max(sDip.worst, iv);
@@ -623,10 +635,19 @@ void perfReport() {
         stat(p.worker, w, sizeof(w));
         stat(p.gpu, g, sizeof(g));
         const double fps = p.presents > 1 && p.last > p.first ? double(p.presents - 1) / (p.last - p.first) : 0.0;
+        // The capability number: what the slowest stage costs per frame, independent of the display.
+        // A 60 Hz panel caps the presented rate, so this is the only place a playtest log shows the
+        // headroom left (e.g. GPU 8.4 ms => 119 fps).
+        std::vector<float> cost;
+        cost.reserve(p.host.size());
+        for (size_t i = 0; i < p.host.size(); i++) cost.push_back(std::max({p.host[i], p.worker[i], p.gpu[i]}));
+        std::sort(cost.begin(), cost.end());
+        const float capMs = cost[cost.size() / 2];
         log("[perf] last %.0f s: %.1f fps presented (target %d%s), game %.1f fps, %u intervals over 1.5x; ms per frame "
-            "median/p95/max: host %s, render worker %s, GPU %s; slowdowns %u, hitches %u",
+            "median/p95/max: host %s, render worker %s, GPU %s; cost %.1f ms (ceiling %.0f fps at the target rate); "
+            "slowdowns %u, hitches %u",
             span, fps, frame::targetFps(), sGov.limit > 0 ? ", limited now" : "", double(guest - sGuest) / span, p.over, h, w, g,
-            sGov.slowdowns - sSlow, sGov.hitches - sHitch);
+            capMs, capMs > 0 ? 1000.0 / capMs : 0.0, sGov.slowdowns - sSlow, sGov.hitches - sHitch);
     }
     sSince = now;
     sGuest = guest;
@@ -696,9 +717,13 @@ bool gamescope() {
 
 bool presentTimingAvailable() {
     // LM_PRESENT_TIMING=0/1 (test aid): off / on on any system.
+    // Windows and macOS report GPU completion (Dawn's OnSubmittedWorkDone polled by present_timing's
+    // waiter thread, 0216); the [perf] line, the frame-ahead limit and GPU keep-warm depend on it, and
+    // without it a macOS log had no host/worker/GPU medians at all. Linux stays opt-in: docs/LINUX.md
+    // records freezes with this record on under Dawn/Vulkan on a Steam Deck.
     static const bool sOn = [] {
         if (const char* e = std::getenv("LM_PRESENT_TIMING")) return *e == '1';
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__APPLE__)
         return true;
 #else
         return false;

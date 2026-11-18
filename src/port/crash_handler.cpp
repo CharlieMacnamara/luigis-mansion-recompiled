@@ -397,6 +397,7 @@ void heartbeat() {
 }
 
 void setPhase(const char* phase) { sPhase.store(phase, std::memory_order_relaxed); }
+const char* phase() { return sPhase.load(std::memory_order_relaxed); }
 
 void startHangWatchdog() {
     // Always on (issue #14: a start that stopped after the shader cache opened left no reason in the
