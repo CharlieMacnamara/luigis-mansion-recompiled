@@ -712,23 +712,35 @@ bool gamescope() {
 }
 
 bool presentTimingAvailable() {
-    // LM_PRESENT_TIMING=0/1 (test aid): off / on on any system.
-    // Windows and macOS report GPU completion (Dawn's OnSubmittedWorkDone polled by present_timing's
-    // waiter thread, 0216); the [perf] line, the frame-ahead limit and GPU keep-warm depend on it, and
-    // without it a macOS log had no host/worker/GPU medians at all. Linux stays opt-in: docs/LINUX.md
-    // records freezes with this record on under Dawn/Vulkan on a Steam Deck.
-    static const bool sOn = [] {
-        if (const char* e = std::getenv("LM_PRESENT_TIMING")) return *e == '1';
-#if defined(_WIN32) || defined(__APPLE__)
-        return true;
+    // LM_PRESENT_TIMING=0/1 (test aid and opt-in): off / on on any system. Off by default on macOS
+    // and Linux: the record polls Dawn's OnSubmittedWorkDone every 250 us from a helper thread, and
+    // on Metal that costs frames at the refresh (same scene, 60 target: 51.5-55.5 fps with it on,
+    // 59.8-60.0 with it off). It buys [perf]'s host/worker/GPU medians and GPU keep-warm, so the
+    // playtest scripts set it; docs/LINUX.md records worse than a cost under Dawn/Vulkan.
+#if defined(_WIN32)
+    static const bool sOn = true;
 #else
-        return false;
-#endif
+    static const bool sOn = [] {
+        const char* e = std::getenv("LM_PRESENT_TIMING");
+        return e && *e == '1';
     }();
+#endif
     return sOn;
 }
 
 bool keepWarmAvailable() { return presentTimingAvailable(); }
+
+// The frame-ahead limit (aurora_wait_frame_done) waits for frame N-2's GPU completion. It needs
+// low-latency completion reporting: on macOS Dawn's Metal completion arrives late enough that the
+// wait costs frames (same scene, 60 target: 51.5-56.4 fps with the limit, 59.8-60.0 without), so
+// the completion record stays on for [perf] and keep-warm while the limit stays off there.
+bool frameAheadAvailable() {
+#if defined(_WIN32)
+    return presentTimingAvailable();
+#else
+    return false;
+#endif
+}
 
 bool keepWarmOn() { return keepWarmAvailable() && port::settings().rendering.gpuKeepWarm; }
 
@@ -965,7 +977,7 @@ void beforeFrame() {
     sMode = mode;
     // The GPU at most one frame behind: the time from a frame's start to its display stays constant.
     const u64 begun = aurora_frame_counter();
-    if (mode != Mode::Fifo && begun > 1) waitFrameAhead(begun - 1);
+    if (frameAheadAvailable() && mode != Mode::Fifo && begun > 1) waitFrameAhead(begun - 1);
     sStarts.push_back(Clock::now());
     sCur.started = sStarts.back();
     while (sStarts.size() > 1 && sStarts.back() - sStarts.front() > std::chrono::seconds(1)) sStarts.pop_front();
