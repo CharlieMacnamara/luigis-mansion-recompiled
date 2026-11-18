@@ -61,14 +61,13 @@
  #include "../../gfx/tex_copy_conv.hpp"
  #include "../../gfx/texture.hpp"
  #include "../../gfx/recording.hpp"
-@@ -67,6 +68,7 @@
+@@ -67,5 +68,6 @@
    gfx::resolve_pass_into(handle.handle, rect, clearColor, clearAlpha, clearDepth, g_gxState.clearColor,
                           clear_depth_value(), texCopyFmt, g_gxState.pixelFmt);
    ++handle.revision;
 +  handle.lastCopyFrame = gfx::current_frame();  // 0250: copy textures not copied into for long are dropped
    g_gxState.copyTextures[dest] = handle;
-   // 0247: only the slots that can read this copy's memory resolve differently because of it.
-   texture::note_copy(dest, GXGetTexBufferSize(static_cast<u16>(g_gxState.texCopyDstWidth),
+   texture::invalidate_bindings();
 --- a/lib/gfx/efb_ram.cpp
 +++ b/lib/gfx/efb_ram.cpp
 @@ -14,6 +14,7 @@
