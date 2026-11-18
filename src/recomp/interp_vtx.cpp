@@ -124,6 +124,12 @@ void use(int slot, u32 idxLo, u32 idxEnd, u32 extra) {
     std::vector<u8>& d = sSnaps[cmd.snap].data;
     if (extent > d.size()) {  // copy what this draw reads beyond the copy so far, as it is now
         const u32 old = u32(d.size());
+        // The tape takes this buffer at the end of the game frame (vtxEndTape moves it into the
+        // tape's array copies), so every frame it starts empty and grows through the frame's draws
+        // that share the snapshot: each growth reallocated and re-copied everything appended so far
+        // (~456 KiB of copies per game frame). A little headroom keeps the next few draws' growth in
+        // place; the size and contents are those of the plain resize.
+        if (d.capacity() < extent) d.reserve(extent + extent / 4);
         d.resize(extent);
         std::memcpy(d.data() + old, hostp(b.guest) + old, extent - old);
     }
