@@ -4,7 +4,7 @@ aurora_end_frame -> gx::texture::end_frame -> sweep_object_caches walked all of
 s_textureObjectCaches on the host thread, every frame, after gx::fifo::drain() and immediately
 before gfx::finish(). Nothing overlaps it and it waits on nothing, so it is serial CPU time on the
 frame critical path: 305 of 2442 main-thread samples (12.5 %) in a `sample` of the playtest build
-on a base M1, macOS 26.6, sample_d.txt, i.e. about 2.3 ms of an 18.2 ms host frame against a 16.7
+on a base M1, macOS 26.6, i.e. about 2.3 ms of an 18.2 ms host frame against a 16.7
 ms period (interp replay 2.9 + fifo drain 12.9 + this 2.35 + finish 0.4). The table is not small:
 the port's [mem] lines report 143 962 to 154 910 texture-object entries (x2_keep_on.log, 60/120/180
 s), 48 bytes each.

@@ -152,7 +152,7 @@ struct ShadowLight {
 // replayPair reads a's entries while it writes b's, and the queue can replay an older pair than the
 // newest (sQueue) -- so a block returns to this pool when its tape is destroyed, and the next tape
 // takes the smallest free one with room for its patches. Every tape allocated all seven per game
-// frame: 18 malloc + 39 free samples inside endTape (sample_d.txt).
+// frame: 18 malloc + 39 free samples inside endTape.
 struct FreeArray {
     void* data = nullptr;
     u32 capacity = 0;  // elements
@@ -322,7 +322,7 @@ u32 usSince(std::chrono::steady_clock::time_point& t) {
 // A key -> value table whose entries live for one game frame (the occurrence counters of a scope or
 // value, pairTapes' key indexes): each entry carries the generation it was written in and an older
 // generation reads as absent, so a new tape bumps the generation instead of clearing the table and
-// rehashing its nodes (those clears took 96 + 60 + 43 samples of the guest thread, sample_d.txt).
+// rehashing its nodes (those clears took 96 + 60 + 43 samples of the guest thread).
 // Only tables probed by key, never iterated, are stamped. Keys never seen again are dropped once the
 // table holds a few tapes' worth, which keeps it bounded and makes that clear rare.
 template <class V>

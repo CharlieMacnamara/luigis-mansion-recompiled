@@ -438,7 +438,7 @@ double median(const std::deque<double>& d) {
 // refresh, and given up above 1.20x. The dead band is the hysteresis: a drop leaves a floor at 0.97x
 // the limit that caused it (1.164x there, very nearly the achieved period), so equal thresholds
 // would alternate 60/30 once a second. A room at 19.5-20.2 ms (limit 1.20-1.25x) still halves.
-// On by default: the user's playtest log (build/test/results/sweep_094112.log, 30 min, 1680x988) has
+// On by default: a 30 minute playtest log at 1680x988 has
 // 22 slowdowns, 13 of them near misses (achieved 16.3-17.2 ms against a 16.7 ms budget), and 8 of the
 // 11 windows that sat at 30 fps were measured under the GPU budget: 180 s of the session at half rate.
 const bool sKeepRefresh = [] { const char* v = std::getenv("LM_PACING_KEEP_REFRESH"); return !(v && *v == '0'); }();

@@ -7,7 +7,7 @@ misses. Each repeat still canonicalised a copy of the ~2.8 KB config (data/pipel
 rows, 12227051 bytes of raw payload), XXH3-hashed it for the known-config bookkeeping, took the
 global g_pipelineMutex to insert into g_knownPipelines, hashed it again with the layout key, took
 the mutex again to look that up, and heap-allocated the closure that carries another copy. In a
-macOS `sample` of the port (build/test/results/sample_d.txt) that was 193 of the FIFO thread's 1265
+macOS `sample` of the port that was 193 of the FIFO thread's 1265
 draw_prim samples, ~1.5 ms per presented frame: 78 in the hash and resolve_pipeline, 74 in
 remember_pipeline_config (40 hashing, 20 the config copy, 8 the insert, 7 blocked on the mutex) and
 31 canonicalising, which this leaves where it is.
@@ -57,7 +57,7 @@ comparison.
 +// 0245: a per-thread memo for the gx draw path's pipeline lookup. push_gx_draw resolves a pipeline
 +// again on every shaded-state change, and most of those configs are ones the run has already
 +// resolved: 193 of the FIFO thread's 1265 draw_prim samples, ~1.5 ms of a presented frame
-+// (build/test/results/sample_d.txt). An entry holds the ref a canonical config resolved to, so a
++// (the same profile). An entry holds the ref a canonical config resolved to, so a
 +// hit skips remember_pipeline_config, resolve_pipeline and g_pipelineMutex. The config is kept as
 +// bytes, memcpy'd in and memcmp'd against; gx::PipelineConfig and gx::ShaderConfig assert
 +// has_unique_object_representations, so a byte comparison is an exact one, and the slot index only

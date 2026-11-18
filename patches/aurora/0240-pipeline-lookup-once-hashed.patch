@@ -6,7 +6,7 @@ the known-config bookkeeping (0217's precache list), then hashed the same result
 pipeline key. The caller, lib/gx/command_processor.cpp push_gx_draw, had already built exactly that
 ShaderInfo for the alpha-test split, the bind groups and the draw's uniform, and then discarded it.
 
-In a macOS `sample` profile of the port (build/test/results/sample_d.txt, 2442 samples on the
+In a macOS `sample` profile of the port (2442 samples on the
 "Aurora FIFO processor" thread) the per-draw lookup is 193 of those samples: 77 in the two XXH3
 hashes of the config, 28 in canonicalisation's build_shader_info, the rest in config copies, the
 known-config map and the pipeline mutex. find_pipeline now has an overload that takes the draw's
@@ -97,7 +97,7 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
 +// 0240: `shaderInfo` is build_shader_info of config.shaderConfig, which push_gx_draw
 +// (lib/gx/command_processor.cpp) has already built; passing it saves a second walk over the TEV
 +// stages, texgens and color channels (28 of the FIFO thread's 193 pipeline-lookup samples,
-+// build/test/results/sample_d.txt).
++// a macOS `sample` profile of the guest thread).
 +PipelineRef find_pipeline(const gx::PipelineConfig& config, const RenderTargetLayout& layout,
 +                          const gx::ShaderInfo& shaderInfo);
  PipelineRef find_pipeline(const clear::PipelineConfig& config, const RenderTargetLayout& layout);
@@ -111,7 +111,7 @@ starts from an empty ShaderConfig), so the enhClass reset does not apply to them
  
 +// 0240: `cacheKey` is xxh3_hash(config, type) - the 0217 key form - which the draw path already has;
 +// hashing the same config here and again in resolve_pipeline was 77 of the FIFO thread's 2442
-+// samples (build/test/results/sample_d.txt).
++// samples (the same profile).
  template <typename Config>
 -static bool remember_pipeline_config(ShaderType type, const Config& config, uint32_t firstFrameUsed, bool persist) {
 -  const auto cacheKey = xxh3_hash(config, static_cast<HashType>(type));

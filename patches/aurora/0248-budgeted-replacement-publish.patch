@@ -12,7 +12,7 @@ becomes, on the thread that presents the frame: a memcpy of the whole chain into
 range (TextureUploadSize, 24 MiB, lib/gfx/resources.hpp) or, past it, a dedicated mappedAtCreation
 "Overflow Texture Upload Buffer" per mip (lib/gfx/recording.cpp, queue_texture_upload_data), the
 CopyBufferToTexture commands, and the new texture object. LM's pack playtest
-(build/test/results/sweep_094112.log) shows what that costs: worst frame 2911, 3013, 2174 and
+A 30 minute playtest log shows what that costs: worst frame 2911, 3013, 2174 and
 1787 ms in the windows at 886-897 s and 95 s with the pack on, none in the runs without it, in
 rooms whose textures are that size.
 
@@ -177,7 +177,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 +
 +// 0248: publishing a decoded replacement. The whole mip chain used to go up in one frame, on the
 +// presenting thread, under a budget whose first publish of the frame was exempt from its own limit
-+// (a 3 s stall per 4096x4096 pack texture, LM playtest sweep_094112.log). Now a publish spends at
++// (a 3 s stall per 4096x4096 pack texture in a playtest with the 4K pack). Now a publish spends at
 +// most ReplacementPublishBudgetBytes per frame, a row range at a time, and its handle joins the
 +// replacement cache only when the last row is written, so no draw ever samples a partly written
 +// texture: the game's own is drawn until then, as for a replacement still loading.

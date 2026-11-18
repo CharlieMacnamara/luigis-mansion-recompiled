@@ -112,7 +112,7 @@ constexpr const char* kLinkerName = "ld.lld";
 // compare the guest thread's cost and LM_FRAME_DUMP output against the default). The level is
 // part of moduleKey, so a module built with another level is never reused by mistake.
 // -O3 stays opt-in: it is safe for guest arithmetic (-ffp-contract=off, no fast-math), but the
-// byte-identical frame-dump A/B that AGENTS.md asks for before changing a default could not be
+// byte-identical frame-dump A/B this project asks for before changing a default could not be
 // completed here (the dumped frame numbers drift between runs, so the check needs content-aligned
 // frames on a quiet machine).
 std::vector<std::string> moduleCompileFlags() {

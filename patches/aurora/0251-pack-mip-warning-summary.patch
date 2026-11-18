@@ -2,7 +2,7 @@
 
 A replacement whose mip levels were authored for another texture size logged a warning per skipped
 level; a 4K pack against the retail sizes made 391 of the 397 warning lines of a 57-minute playtest
-(build/test/results/pr_real.log), hiding everything else the log had to say. The first mismatch
+in a 57 minute playtest log, hiding everything else it had to say. The first mismatch
 keeps its file name and sizes; the rest are counted, and clear_replacements (shutdown) prints one
 line with the number of levels, the number of replacements and the distinct sizes the game asked
 for.
