@@ -64,7 +64,7 @@ extern const FuncEntry kOrigTable[] = {{0, nullptr}};
 extern const GameModule kGameModule = {kModuleAbiVersion, "GLME01", kFuncTable, 1u, kSymTable, 1u, kOrigTable, 0u};
 }
 EOF
-FLAGS=(--target=arm64-apple-macos13.0 -std=c++20 -O3 -fPIC -fvisibility=hidden -ffreestanding -nostdinc
+FLAGS=(--target=arm64-apple-macos13.0 -std=c++20 -O2 -fPIC -fvisibility=hidden -ffreestanding -nostdinc
        -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-math-errno -fno-stack-protector -ffp-contract=off
        -funwind-tables -Wno-unused-label -Wno-unused-variable "-I$T/include")
 "$PKG/llvm/bin/clang" "${FLAGS[@]}" -c src/recomp/module_rt.cpp -o "$T/rt.o"

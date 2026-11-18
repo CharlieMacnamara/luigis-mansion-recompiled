@@ -108,13 +108,17 @@ constexpr const char* kLinkerName = "ld.lld";
 #endif
 
 // The compile flags with the optimisation level last (it is not in the lists above because it
-// is the one flag worth A/B-ing on a machine: LM_MODULE_OPT=-O2 rebuilds the module at -O2,
-// e.g. to compare [perf] guest-thread cost and LM_FRAME_DUMP output against -O3). The level is
+// is the one flag worth A/B-ing on a machine: LM_MODULE_OPT=-O3 rebuilds the module at -O3 to
+// compare the guest thread's cost and LM_FRAME_DUMP output against the default). The level is
 // part of moduleKey, so a module built with another level is never reused by mistake.
+// -O3 stays opt-in: it is safe for guest arithmetic (-ffp-contract=off, no fast-math), but the
+// byte-identical frame-dump A/B that AGENTS.md asks for before changing a default could not be
+// completed here (the dumped frame numbers drift between runs, so the check needs content-aligned
+// frames on a quiet machine).
 std::vector<std::string> moduleCompileFlags() {
     const char* opt = std::getenv("LM_MODULE_OPT");
     std::vector<std::string> flags = kCompileFlags;
-    flags.emplace_back(opt != nullptr && opt[0] != '\0' ? opt : "-O3");
+    flags.emplace_back(opt != nullptr && opt[0] != '\0' ? opt : "-O2");
     return flags;
 }
 
