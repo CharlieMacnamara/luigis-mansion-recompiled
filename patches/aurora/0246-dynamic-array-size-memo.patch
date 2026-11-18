@@ -1,0 +1,275 @@
+0246: memoise the dynamic vertex array size walk on the draw's vertex bytes
+
+draw_prim (lib/gx/command_processor.cpp) calls size_dynamic_arrays before every draw. For an array
+registered with size 0 - what the console API and GXSetArray produce, and what the recompiled game
+code uses - the walk reads every vertex index of the draw to find the largest one, which is what
+patch 0002 sizes the upload from. In a macOS `sample` of the port (build/test/results/sample_d.txt,
+2.4 s on a base M1) that leaf is 196 of the FIFO thread's 2442 samples, self time, ~1.4 ms of each
+presented frame; the FIFO thread is 67 % busy and fifo::drain() waits for it, so it is host time.
+
+LM issues the same meshes with the same vertex records every frame. A draw that reaches the walk is
+an indexed display-list draw (the port's own model code passes sizes to GXSetArray, so it never
+walks), and its vertex record is mostly index bytes, so the walk recomputes the same maximum from
+the same bytes ~5000-7400 times a frame (docs/RENDERING.md records that many opaque world draws per
+frame in the main view).
+
+What the walk computes is a function of exactly two things: the attribute layout it walks (which
+attributes are indexed, where their index bytes sit in the record, how many there are per vertex,
+and the record stride) and those bytes. Both are in the memo's key - the layout folded into a seed,
+the record hashed with XXH3-128 under it - so an entry cannot go stale and no invalidation hook is
+needed: GXSetArray re-registering the array, GXInvalidateVtxCache clearing cachedRange, a CPU write
+into the array's memory, or a new frame's contents each change the seed or the bytes.
+
+* The fold is over the indexed attributes only (slot, offset within the record, width in bytes,
+  index size) plus vtxCount and vtxSize. That is the walk's whole input: two different format
+  tables that place the same index bytes the same way are the same walk, and any change to a
+  DIRECT attribute that moves a later attribute's index bytes changes that attribute's offset.
+* The values are u16 max indices per GX_VA_* slot, 0xFFFF for "no index of this attribute" (0xFF
+  and 0xFFFF are the per-format sentinels, so 0xFFFE is the largest reportable value). `needed` is
+  still computed per draw from the current array.stride and NBT3 flag, so nothing about the arrays
+  is cached - only the max-over-bytes.
+* A hit can only be wrong on a 128-bit hash collision that also matches the layout fold. There is
+  no partial or approximate answer: a miss runs the walk unchanged, and the walk is the fallback.
+* The memo is not consulted when hashing would cost more than walking: a walk is ~6 cycles per
+  indexed attribute per vertex and XXH3 runs at ~4 bytes/cycle, so it is used only for a record
+  under ~24 bytes per vertex per unknown attribute. Both paths compute the same value, so this only
+  picks the cheaper one; a draw outside the window behaves exactly as before.
+* 2048 sets x 8 ways, 72 bytes an entry: 1.1 MiB, allocated on the first lookup on the thread that
+  draws (0245's note on Darwin's TLS block layout applies, so it is a lazily calloc'd block). A new
+  entry shifts the set down - oldest out, newest in - rather than replacing a way picked by the
+  hash: on a simulation of this access pattern (5000 distinct draws issued in the same order every
+  frame) arrival order gives 99 % steady-state hits and hash-picked replacement 55 %, because a
+  draw and its colliding neighbour then evict each other every frame.
+
+Equivalence check (outside the game, no build of the port): both versions of the function were
+extracted from the pristine and patched sources into one harness with a fake GXState, attr_fmt's
+comp_type_size/comp_cnt_count and a recording push_storage, and run on 200 000 random states -
+random vtxDesc/VtxAttrFmt layouts with DIRECT/INDEX8/INDEX16/NONE mixes, NBT3 normals, random
+array data/size/stride and pre-existing cachedRange, random 0..64-vertex records with 0xFF/0xFFFF
+sentinels - comparing every array's resulting cachedRange, the dirty flags and the exact
+push_storage sequence: 0 mismatches, also for a second call on the same state (a memo hit) and for
+the same code with the memo forced off. That covers the restructure (walk separated from the upload
+grow, u16 results, the no-unknown-arrays early return) as well as the memo.
+
+Expected: the 196-sample leaf drops to the hash plus the upload grow, ~15-20 samples on a 100 %
+hit rate; at 96 % (8000 distinct draws) ~25; the walk remains for cold draws and cold rooms. No
+pixel can change: the same `needed` values feed the same upload code, and a wrong answer (a hash
+collision) is the only way this could differ at all.
+
+Verify: `sample` on the same route, the leaf at command_processor.cpp under draw_prim must shrink;
+LM_FRAME_DUMP byte-identical; LM_PIPELINE_LOG unchanged (3055/3055, 0 misses - the upload ranges
+and therefore the draws are the same); no change in [mem] beyond +1.1 MiB on the FIFO thread.
+
+--- a/lib/gx/command_processor.cpp
++++ b/lib/gx/command_processor.cpp
+@@ -17,6 +17,7 @@
+ #include "texture.hpp"
+ 
+ #include <tracy/Tracy.hpp>
++#include <xxhash.h>
+ 
+ #include <absl/container/flat_hash_set.h>
+ 
+@@ -26,6 +27,7 @@
+ #include <cstdio>
+ #include <cstdint>
+ #include <cstdlib>
++#include <cstring>
+ #include <span>
+ #include <array>
+ #include <chrono>
+@@ -1320,8 +1322,97 @@
+   sDbgDraw = 0;
+ }
+ 
++// 0246: the largest index a draw references, per attribute, memoised on the draw's vertex bytes.
++//
++// The walk below ran for every draw that reads an array of unknown extent, and LM issues the same
++// meshes with the same vertex records every frame: 196 self samples of the FIFO thread in a macOS
++// `sample` of the port (build/test/results/sample_d.txt, the walk's leaf under draw_prim at
++// command_processor.cpp:1533), 1.4 ms of a presented frame, which the host waits for in
++// fifo::drain(). A draw that reaches the walk is a display-list draw, whose vertex record is mostly
++// its index bytes, so the walk is the same few bytes over and over.
++//
++// What the walk computes is a function of exactly two things: the attribute layout (which
++// attributes are indexed, where their index bytes sit in the record, how many there are per vertex)
++// and those bytes. Both are in the key, so an entry cannot go stale - GXSetArray re-registering the
++// array, GXInvalidateVtxCache, a CPU write into the array, a new frame's contents: each changes the
++// layout fold or the bytes. The walk stays the fallback for a miss, which is also the only way a
++// hit can be wrong (a 128-bit collision of the record hash with a matching layout fold).
++//
++// An entry holds GX_VA_PNMTXIDX..GX_VA_TEX7's largest index, kDynamicScanNoIndex where the draw
++// references none (0xFFFE is the largest value the walk can report: 0xFF and 0xFFFF are the
++// per-format "no index" sentinels).
++constexpr u32 kDynamicScanSets = 2048;
++constexpr u32 kDynamicScanWays = 8; // 8 * 2048 * 72 B: 1.1 MiB per thread that draws
++constexpr u32 kDynamicScanMaxAttr = GX_VA_TEX7 + 1;
++constexpr u16 kDynamicScanNoIndex = 0xFFFF;
++
++struct DynamicScanEntry {
++  XXH128_hash_t hash{};              // of the draw's vertex record, seeded with `seed`
++  u64 seed = 0;                      // layout fold the entry's values were computed for
++  u16 maxIdx[kDynamicScanMaxAttr]{}; // per attribute, kDynamicScanNoIndex when there is none
++};
++
++// 0245's note applies: a lazily allocated block rather than a thread_local array, since Darwin lays
++// out an image's whole TLS block for every thread that touches any thread_local of the image.
++struct DynamicScanMemo {
++  DynamicScanEntry* entries = nullptr;
++  ~DynamicScanMemo() { std::free(entries); }
++};
++static thread_local DynamicScanMemo tl_dynamicScanMemo;
++
++static DynamicScanEntry* dynamic_scan_set(XXH128_hash_t hash) noexcept {
++  if (tl_dynamicScanMemo.entries == nullptr) {
++    tl_dynamicScanMemo.entries =
++        static_cast<DynamicScanEntry*>(std::calloc(kDynamicScanSets * kDynamicScanWays, sizeof(DynamicScanEntry)));
++    if (tl_dynamicScanMemo.entries == nullptr) {
++      return nullptr;
++    }
++  }
++  return &tl_dynamicScanMemo.entries[(hash.high64 & (kDynamicScanSets - 1)) * kDynamicScanWays];
++}
++
++static const DynamicScanEntry* find_dynamic_scan(u64 seed, XXH128_hash_t hash) noexcept {
++  DynamicScanEntry* const set = dynamic_scan_set(hash);
++  if (set == nullptr) {
++    return nullptr;
++  }
++  for (u32 way = 0; way < kDynamicScanWays; ++way) {
++    if (set[way].seed == seed && set[way].hash.low64 == hash.low64 && set[way].hash.high64 == hash.high64) {
++      return &set[way];
++    }
++  }
++  return nullptr;
++}
++
++static void store_dynamic_scan(u64 seed, XXH128_hash_t hash, const u16* maxIdx) noexcept {
++  DynamicScanEntry* const set = dynamic_scan_set(hash);
++  if (set == nullptr) {
++    return;
++  }
++  // Oldest out, newest in. A frame issues the same draws in the same order, so keeping each set's
++  // recent draws is what makes the next frame a hit: at 5000 distinct draws a frame this is 99 %
++  // and replacement picked by the hash instead of arrival order is 55 % (measured on a simulation
++  // of that access pattern, not on the game).
++  for (u32 way = kDynamicScanWays - 1; way > 0; --way) {
++    set[way] = set[way - 1];
++  }
++  set[0].seed = seed;
++  set[0].hash = hash;
++  std::memcpy(set[0].maxIdx, maxIdx, sizeof(set[0].maxIdx));
++}
++
+ static void size_dynamic_arrays(GXVtxFmt fmt, const u8* vtx, u16 vtxCount, u32 vtxSize) noexcept {
+   const auto& vtxFmt = g_gxState.vtxFmts[fmt];
++  // The walk's input: where each indexed attribute's index bytes are. Folding it into the seed is
++  // what makes the memo's key the walk's whole input, vtxSize included (it is the record stride).
++  struct Indexed {
++    u32 slot, offset, width, idxSize;
++    bool nbt3;
++  };
++  Indexed indexed[kDynamicScanMaxAttr];
++  u32 numIndexed = 0;
++  u32 numUnknown = 0;
++  u64 seed = (static_cast<u64>(vtxCount) << 32 | vtxSize) ^ 0x243F6A8885A308D3ull;
+   u32 offset = 0;
+   for (int i = GX_VA_PNMTXIDX; i <= GX_VA_TEX7; ++i) {
+     const auto& attrFmt = vtxFmt.attrs[i];
+@@ -1337,37 +1428,74 @@
+     const bool nbt3 = i == GX_VA_NRM && attrFmt.cnt == GX_NRM_NBT3;
+     const u32 idxSize = type == GX_INDEX16 ? 2 : 1;
+     const u32 width = nbt3 ? idxSize * 3 : idxSize;
+-    auto& array = g_gxState.arrays[i];
+-    if (array.size == 0 && array.data != nullptr) {
+-      u32 maxIdx = 0;
++    seed = (seed ^ (static_cast<u64>(i) << 40 | static_cast<u64>(offset) << 8 | width)) * 0x100000001B3ull;
++    indexed[numIndexed++] = {static_cast<u32>(i), offset, width, idxSize, nbt3};
++    const auto& array = g_gxState.arrays[i];
++    numUnknown += array.size == 0 && array.data != nullptr;
++    offset += width;
++  }
++  if (numUnknown == 0) {
++    return; // every array's extent is known: nothing to walk, and nothing to hash
++  }
++
++  u16 maxIdx[kDynamicScanMaxAttr] = {};
++  const u32 recordBytes = static_cast<u32>(vtxCount) * vtxSize;
++  // A walk costs ~6 cycles per indexed attribute per vertex (its inner loop), XXH3 runs at ~4 bytes
++  // per cycle here. The memo therefore pays for a record smaller than ~24 bytes per vertex per
++  // unknown attribute, less the hash's ~30-cycle call overhead; outside that the walk stays as it
++  // was. Both produce the same value, so this only picks the cheaper of the two.
++  const bool useMemo = recordBytes + 128 < numUnknown * static_cast<u32>(vtxCount) * 24;
++  const XXH128_hash_t hash = useMemo ? XXH3_128bits_withSeed(vtx, recordBytes, seed) : XXH128_hash_t{};
++  const DynamicScanEntry* const cached = useMemo ? find_dynamic_scan(seed, hash) : nullptr;
++  if (cached != nullptr) {
++    std::memcpy(maxIdx, cached->maxIdx, sizeof(maxIdx));
++  } else {
++    for (u32 n = 0; n < numIndexed; ++n) {
++      const auto& attr = indexed[n];
++      u32 maxValue = 0;
+       bool any = false;
+       for (u32 v = 0; v < vtxCount; ++v) {
+-        const u8* p = vtx + v * vtxSize + offset;
+-        for (u32 k = 0; k < width; k += idxSize) {
+-          const u32 idx = idxSize == 2 ? (u32(p[k]) << 8 | p[k + 1]) : p[k];
+-          if (idx == (idxSize == 2 ? 0xFFFFu : 0xFFu)) {
++        const u8* p = vtx + v * vtxSize + attr.offset;
++        for (u32 k = 0; k < attr.width; k += attr.idxSize) {
++          const u32 idx = attr.idxSize == 2 ? (u32(p[k]) << 8 | p[k + 1]) : p[k];
++          if (idx == (attr.idxSize == 2 ? 0xFFFFu : 0xFFu)) {
+             continue;
+           }
+-          maxIdx = std::max(maxIdx, idx);
++          maxValue = std::max(maxValue, idx);
+           any = true;
+         }
+       }
+-      const u32 stride = array.stride != 0 ? array.stride : 1;
+-      const u32 needed = any ? (maxIdx + 1) * stride + (nbt3 ? 2 * stride : 0) : 0;
+-      if (needed > array.cachedRange.size) {
+-        // Share uploads between arrays/draws using the same memory this frame, and
+-        // grow geometrically so a slowly increasing index range isn't re-uploaded per draw.
+-        auto& shared = sDynamicUploads[array.data];
+-        if (needed > shared.size) {
+-          u32 size = 256;
+-          while (size < needed) size *= 2;
+-          shared = gfx::push_storage(static_cast<const uint8_t*>(array.data), size);
+-        }
+-        array.cachedRange = shared;
+-        g_gxState.dirty |= DirtyImmediates;
++      maxIdx[attr.slot] = any ? static_cast<u16>(maxValue) : kDynamicScanNoIndex;
++    }
++    if (useMemo) {
++      store_dynamic_scan(seed, hash, maxIdx);
++    }
++  }
++
++  // Grow the uploads, in the attribute order the walk visited them in.
++  for (u32 n = 0; n < numIndexed; ++n) {
++    const auto& attr = indexed[n];
++    auto& array = g_gxState.arrays[attr.slot];
++    if (array.size != 0 || array.data == nullptr) {
++      continue;
++    }
++    const u16 maxValue = maxIdx[attr.slot];
++    const u32 stride = array.stride != 0 ? array.stride : 1;
++    const u32 needed = maxValue != kDynamicScanNoIndex
++                           ? (static_cast<u32>(maxValue) + 1) * stride + (attr.nbt3 ? 2 * stride : 0)
++                           : 0;
++    if (needed > array.cachedRange.size) {
++      // Share uploads between arrays/draws using the same memory this frame, and
++      // grow geometrically so a slowly increasing index range isn't re-uploaded per draw.
++      auto& shared = sDynamicUploads[array.data];
++      if (needed > shared.size) {
++        u32 size = 256;
++        while (size < needed) size *= 2;
++        shared = gfx::push_storage(static_cast<const uint8_t*>(array.data), size);
+       }
++      array.cachedRange = shared;
++      g_gxState.dirty |= DirtyImmediates;
+     }
+-    offset += width;
+   }
+ }
+ 
