@@ -1089,10 +1089,12 @@ float presentedFps() {
 
 void report() {
     const Governor& g = sGov;
-    // Frames paced but never judged (a short run, or a mode that never repeats) say nothing.
-    if (g.worstIv <= 0 && g.slowdowns == 0 && g.hitches == 0) return;
-    log("[pacing] session: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps", g.slowdowns, g.hitches,
-        g.worstIv * 1e3, g.worstIv > 0 ? 1.0 / g.worstIv : 0.0);
+    if (g.worstIv > 0) {
+        log("[pacing] session: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps", g.slowdowns, g.hitches,
+            g.worstIv * 1e3, 1.0 / g.worstIv);
+    } else if (g.slowdowns != 0 || g.hitches != 0) {
+        log("[pacing] session: %u slowdowns, %u hitches", g.slowdowns, g.hitches);
+    }
 }
 
 }  // namespace recomp::pacing

@@ -445,19 +445,17 @@ void memReport() {
 // LM_TEXPACK_LOG: publishing one interval of replacements (Aurora 0248). A decoded replacement goes
 // up on the presenting thread within a per-frame budget, a large one over several frames; the line
 // shows the budget holding and what the publishing cost.
-// texture_publish_stats hands out the worst frame since the previous call, so the peaks are collected
-// once a frame here: the interval ones feed the log line, the session ones the quit report.
+// texture_publish_stats hands each peak out once, so it is drained per frame: the interval peaks feed
+// the [texpack] line, the session peaks the quit report.
 struct PublishPeak {
     uint64_t bytes = 0, micros = 0;
 };
-PublishPeak sSessionPeak, sIntervalPeak;
-bool sPublishSeen = false;  // something was ever published (a session with packs off says nothing at quit)
+static PublishPeak sSessionPeak, sIntervalPeak;
 
-aurora::texture::TexturePublishStats pollPublish() {
+static aurora::texture::TexturePublishStats pollPublish() {
     const auto s = aurora::texture::texture_publish_stats();
     if (s.worstFrameBytes > sIntervalPeak.bytes) sIntervalPeak = {s.worstFrameBytes, s.worstFrameMicros};
     if (s.worstFrameBytes > sSessionPeak.bytes) sSessionPeak = {s.worstFrameBytes, s.worstFrameMicros};
-    if (s.completed || s.evictions || s.deferredFrames || s.queued || s.inFlightBytes) sPublishSeen = true;
     return s;
 }
 
@@ -482,17 +480,24 @@ static void publishReport(double seconds, const aurora::texture::TexturePublishS
 }
 
 void report() {
-    const auto s = pollPublish();  // also the last frame's publishing: no report reads it afterwards
-    if (!sPublishSeen) return;
+    const auto s = pollPublish();  // the frames since the last hostFrame
+    if (s.completed == 0 && s.evictions == 0 && s.deferredFrames == 0 && s.queued == 0 && s.inFlightBytes == 0) {
+        return;  // no pack was used
+    }
     constexpr double kMb = 1024.0 * 1024.0;
-    log("[texpack] session: %llu published, %llu evicted, %llu deferred frames, worst frame %.1f MB in %.0f us",
-        (unsigned long long)s.completed, (unsigned long long)s.evictions, (unsigned long long)s.deferredFrames,
-        double(sSessionPeak.bytes) / kMb, double(sSessionPeak.micros));
-    // A replacement part written at quit is the only difference between a clean end and one that
-    // stopped mid-publish: nothing flushes the rest at exit.
-    if (s.queued || s.inFlightBytes)
+    if (s.completed != 0) {
+        log("[texpack] session: %llu published, %llu evicted, %llu deferred frames, worst frame %.1f MB in %.1f ms",
+            (unsigned long long)s.completed, (unsigned long long)s.evictions, (unsigned long long)s.deferredFrames,
+            double(sSessionPeak.bytes) / kMb, double(sSessionPeak.micros) / 1000.0);
+    } else {
+        log("[texpack] session: %llu evicted, %llu deferred frames, nothing published",
+            (unsigned long long)s.evictions, (unsigned long long)s.deferredFrames);
+    }
+    // Nothing flushes the rest of a part-written publish at exit, so this line is the only sign of one.
+    if (s.queued || s.inFlightBytes) {
         log("[texpack] session ended with %llu queued and %.1f MB unwritten", (unsigned long long)s.queued,
             double(s.inFlightBytes) / kMb);
+    }
 }
 
 void hostFrame() {

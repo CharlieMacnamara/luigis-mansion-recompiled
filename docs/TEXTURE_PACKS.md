@@ -122,6 +122,16 @@ the code is the same here.
   show `worst frame` at or under 12 MB (about 0.5 ms) and a `frames over the budget` count while a
   large texture streams in; a multi-second freeze showed up as a single frame of tens of MB before
   Aurora 0248.
+
+  At a normal quit one more line carries the session's totals:
+
+  ```
+  [texpack] session: 412 published, 3 evicted, 17 deferred frames, worst frame 12.0 MB in 1.4 ms
+  ```
+
+  If a replacement was still part-written at exit it is followed by
+  `[texpack] session ended with N queued and X MB unwritten`. Nothing flushes the rest of a publish
+  at exit, so that line is the only sign that a session ended mid-upload.
 - `LM_TEXPACK_AT=<frame>:<action>[,...][;<frame>:...]` (or `|` between groups) at guest frames:
   `reload`, `on`, `off`, `dump`, `nodump`, `budget=<MB>`, `pack=<folder>:<0|1>`, `top=<folder>`
   (live changes as the menu makes them)

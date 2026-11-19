@@ -555,16 +555,16 @@ int main(int argc, char* argv[]) {
     // crash in the shutdown is still reported by the crash handler.
     port::setShuttingDown();
     port::setPhase("shutdown (releasing graphics objects, writing caches)");
-    menu::shutdown();
-    vi::stopTimer();
-    frame::stop();
-    audio::outShutdown();
-    // Quit-time totals: the per-interval lines carry none, and _Exit leaves no other hook. Aurora's
-    // counters are still live here.
+    // Quit-time totals, before any teardown: the per-interval lines carry none of them, and _Exit
+    // leaves no other hook. Aurora's counters are still live here.
     pacing::report();
     precache::report();
     texpacks::report();
     mem::finalReport();
+    menu::shutdown();
+    vi::stopTimer();
+    frame::stop();
+    audio::outShutdown();
     texpacks::shutdown();
     aurora_shutdown();
     port::recovery::onExit();
