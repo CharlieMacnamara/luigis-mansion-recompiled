@@ -504,6 +504,7 @@ struct Governor {
     double worstIv = 0;  // s: the worst start interval judged this session (the quit report)
 };
 Governor sGov;
+u32 sHitchLogged = 0;  // [hitch] lines per run, shared by the scheduled and the uncapped path
 
 // After this frame's start (all waits done). `expected`: the period it was scheduled at.
 void governFrame(Clock::time_point start, double expected, double target, bool sameMode) {
@@ -518,9 +519,8 @@ void governFrame(Clock::time_point start, double expected, double target, bool s
         // Name the hitch: the playtest's remaining dips were 100-235 ms single frames, and the log
         // could not say whether they were a room load, a shader compile or the host being starved. The
         // phase is what main.cpp set before the frame (setPhase); the guest frame count says where.
-        static u32 sLogged = 0;
-        if (sLogged < 64) {  // a run's first hitches are the informative ones; keep logs bounded
-            sLogged++;
+        if (sHitchLogged < 64) {  // a run's first hitches are the informative ones; keep logs bounded
+            sHitchLogged++;
             log("[hitch] %.1f ms at a %.1f ms target (%u guest frames, phase \"%s\")", iv * 1e3, expected * 1e3,
                 frame::guestFrames(), port::phase() ? port::phase() : "?");
         }
@@ -892,6 +892,23 @@ void beforeFrame() {
         std::snprintf(sStatus, sizeof(sStatus), "%.0f fps (unlimited%s)", presentedFps(), vsyncOn() ? ", VSync on" : "");
         sCur.mode = 'U';
         sCur.target = 0;
+        // Nothing is scheduled, so a hitch is a frame far longer than a presented one. The pacer cannot
+        // tell a load from a starved host, but the phase and the guest frame count still name it.
+        static Clock::time_point sPrevStart{};
+        if (sPrevStart != Clock::time_point{} && now - sPrevStart > std::chrono::milliseconds(50)) {
+            const double iv = secs(now - sPrevStart);
+            sGov.hitches++;
+            if (sHitchLogged < 64) {
+                sHitchLogged++;
+                log("[hitch] %.1f ms at an uncapped rate (%u guest frames, phase \"%s\")", iv * 1e3,
+                    frame::guestFrames(), port::phase() ? port::phase() : "?");
+            }
+            if (sDipOn) {
+                sDip.hitches++;
+                sDip.worst = std::max(sDip.worst, iv);
+            }
+        }
+        sPrevStart = now;
         return;
     }
     const bool vrr = vrrActive();
