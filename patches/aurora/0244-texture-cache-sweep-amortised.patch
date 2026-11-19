@@ -44,13 +44,15 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
 
 --- a/lib/gx/texture.cpp
 +++ b/lib/gx/texture.cpp
-@@ -14,11 +14,13 @@
+@@ -12,6 +12,7 @@
+ #include <xxhash.h>
+ 
  #include <algorithm>
 +#include <array>
  #include <atomic>
  #include <cstddef>
  #include <cstdint>
- #include <cstring>
+@@ -19,6 +20,7 @@
  #include <list>
  #include <optional>
  #include <utility>
@@ -123,7 +125,7 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
  
    if (tlutObjId != 0) {
      auto& cache = s_tlutObjectCaches[tlutObjId];
-@@ -470,14 +500,31 @@
+@@ -470,14 +500,29 @@
      return s_frameCount > lastUsedFrame && s_frameCount - lastUsedFrame > texture::ObjectCacheIdleFrames;
    };
  
@@ -147,9 +149,7 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
 +      continue; // Already gone: evict_texture_object, invalidate_replacement, a TLUT reload or clear.
 +    }
 +    auto& entry = it->second;
-+    if (entry.sweepFrame != static_cast<u32>(s_frameCount)) {
-+      continue; // Stale ticket for an id that was evicted and cached again after it was queued.
-+    }
++    // A duplicate or late ticket is harmless: find + expired + re-queue is idempotent.
 +    if (expired(entry.lastUsedFrame)) {
 +      const CachedTextureEntry evicted = entry;
 +      s_textureObjectCaches.erase(it);
@@ -162,7 +162,7 @@ is kept alive: a ticket that never fires shows up as [mem] texture objects that 
      }
    }
  
-@@ -726,6 +773,7 @@
+@@ -726,6 +771,7 @@
  
  void shutdown() noexcept {
    s_textureObjectCaches.clear();

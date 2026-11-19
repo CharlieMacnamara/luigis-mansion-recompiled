@@ -2,10 +2,9 @@
 
 A replacement whose mip levels were authored for another texture size logged a warning per skipped
 level; a 4K pack against the retail sizes made 391 of the 397 warning lines of a 57-minute playtest
-in a 57 minute playtest log, hiding everything else it had to say. The first mismatch
-keeps its file name and sizes; the rest are counted, and clear_replacements (shutdown) prints one
-line with the number of levels, the number of replacements and the distinct sizes the game asked
-for.
+log, hiding everything else it had to say. The first mismatch keeps its file name and sizes; the rest
+are counted, and clear_replacements (shutdown) prints one line with the number of levels, the number
+of replacements and the distinct sizes the game asked for.
 
 diff --git a/lib/gfx/texture_replacement.cpp b/lib/gfx/texture_replacement.cpp
 index afe4862..6736a7b 100644
@@ -16,8 +15,8 @@ index afe4862..6736a7b 100644
  };
  
 +// 0251: a replacement whose mip levels were authored for another texture size. The first mismatch
-+// keeps its file and sizes; the rest are counted here and reported once, when the registry is
-+// cleared at shutdown.
++// keeps its file and sizes; the rest are counted and reported once, when the registry is cleared at
++// shutdown.
 +constexpr size_t kMipMismatchExpectedShown = 4;
 +
 +struct MipSizeMismatches {

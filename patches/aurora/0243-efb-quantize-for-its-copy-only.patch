@@ -35,7 +35,14 @@ handoff resolves.
 
 --- a/lib/gfx/efb_blend6.cpp
 +++ b/lib/gfx/efb_blend6.cpp
-@@ -139,7 +139,7 @@
+@@ -1,4 +1,6 @@
+ #include "efb_blend6.hpp"
++
++#include "../internal.hpp"
+ 
+ #include "frame_packet.hpp"
+ #include "../gx/gx.hpp"
+@@ -139,7 +141,7 @@
        g_scratch.format != format || g_scratch.samples != samples) {
      const wgpu::TextureDescriptor desc{
          .label = "EFB blend6 scratch",
@@ -44,7 +51,7 @@ handoff resolves.
                   (samples == 1 ? wgpu::TextureUsage::CopyDst : wgpu::TextureUsage::None),
          .dimension = wgpu::TextureDimension::e2D,
          .size = {size.width, size.height, 1},
-@@ -236,6 +236,14 @@
+@@ -236,6 +238,14 @@
    uint8_t flags = 0;
  };
  Pending g_pending;
@@ -59,11 +66,10 @@ handoff resolves.
  // 0212: the last pass's resolve, run (or dropped) at the next op (before_op).
  struct Deferred {
    const detail::RenderPass* pass = nullptr;
-@@ -245,8 +253,18 @@
- uint64_t g_skipped = 0;
+@@ -246,7 +256,20 @@
  void resolve(const wgpu::CommandEncoder& cmd, detail::FramePacket& frame, const detail::RenderPass& pass, uint8_t flags);
  } // namespace
-+
+ 
 +QuantizedSource copy_source_over(const detail::RenderPass& pass) noexcept {
 +  const auto taken = std::exchange(g_handoff, Handoff{});
 +  if (taken.color == nullptr || pass.colorAttachmentCount == 0 ||
@@ -72,13 +78,16 @@ handoff resolves.
 +  }
 +  return {.view = std::move(taken.view), .texture = std::move(taken.texture)};
 +}
- 
++
  void after_pass(const wgpu::CommandEncoder& cmd, detail::FramePacket& frame, const detail::RenderPass& pass) {
++  // 0243: a handoff nobody consumed means the copy that should have read the quantized pixels ran
++  // after another pass's resolve; the copy would sample the unquantized colour with no error.
++  CHECK(g_handoff.color == nullptr, "efb_blend6: quantized handoff not consumed by the copy");
 +  g_handoff = {};
    if (pass.colorAttachmentCount == 0) {
      return;
    }
-@@ -304,10 +322,12 @@
+@@ -304,10 +327,12 @@
  
    const auto runPass = [&](const char* label, const wgpu::TextureView& target, const wgpu::TextureView& resolveTarget,
                             const Pipeline& p, const wgpu::TextureView& src, const wgpu::PassTimestampWrites* writes) {
@@ -92,7 +101,7 @@ handoff resolves.
          .storeOp = wgpu::StoreOp::Store,
      };
      const wgpu::RenderPassDescriptor desc{
-@@ -322,7 +342,18 @@
+@@ -322,7 +347,18 @@
      rp.Draw(3);
      rp.End();
    };

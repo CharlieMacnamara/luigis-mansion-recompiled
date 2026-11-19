@@ -1,25 +1,23 @@
 0242: Draw the game frame in the present pass instead of through a resample target
 
-The present path resampled the game frame into its own texture and then blitted that texture into
-the swap chain image, one texel per pixel: `resample_present_source` (lib/webgpu/gpu.cpp) rendered
-a full-window pass into `g_resampledFrameBuffer` sized to the present viewport, and the present
-pass (lib/aurora.cpp) then drew that texture with the copy pipeline over the same rectangle. Both
-rectangles are integral and the same size (`calculate_present_viewport` returns whole pixels,
-`viewport_extent` rounds the same float back), so the blit sampled every texel at its centre and
-wrote it unchanged: at the user's window, 7.06 Mpix and 28.2 MB each of read and write per frame,
-plus a pass whose only product was the intermediate. With the CRT chain the resample is already
-skipped (postfx draws the game frame itself, gpu.cpp `postfx::prepare`); with the default
-`crt.enabled = false` (src/port/settings.h) every frame pays it.
+The present path resampled the game frame into its own texture, then blitted that texture into the
+swap chain image one texel per pixel: `resample_present_source` (lib/webgpu/gpu.cpp) rendered a
+full-window pass into `g_resampledFrameBuffer` sized to the present viewport, and the present pass
+(lib/aurora.cpp) drew that texture with the copy pipeline over the same rectangle. Both rectangles
+are integral and the same size (`calculate_present_viewport` returns whole pixels, `viewport_extent`
+rounds the same float back), so the blit sampled every texel at its centre and wrote it unchanged: at
+the user's window, 7.06 Mpix and 28.2 MB each of read and write per frame, for a pass whose only
+product was the intermediate. With the CRT chain the resample is already skipped (postfx draws the
+game frame itself, gpu.cpp `postfx::prepare`); with the default `crt.enabled = false`
+(src/port/settings.h) every frame pays it.
 
-The present pass now samples `present_source()` directly with the resampler pipeline
-(`webgpu::draw_present_source`): the same pipeline, sampler, uniforms and UVs the resample pass
-used, so the pixels written are the ones the resample pass produced. The area sampler derives its
-source box from the fragment's position in the target, and the target is now the whole window
-instead of a viewport-sized texture, so the shader subtracts the viewport origin (new
-`frame_left`/`frame_top` uniforms). Exactness: the rectangle is drawn by the same fragment shader
-at the same pixel grid, and the removed second sampling was a 1:1 texel fetch (fp32 coordinate
-error ~1e-7 against the 0.002 step needed to change a byte). The RmlUi full-screen and CRT paths
-are untouched.
+The present pass samples `present_source()` with the resampler pipeline
+(`webgpu::draw_present_source`): the same pipeline, sampler, uniforms and UVs the resample pass used,
+so the pixels written are the ones the resample pass produced. The area sampler derives its source
+box from the fragment's position in the target, and the target is the whole window rather than a
+viewport-sized texture, so the shader subtracts the viewport origin (new `frame_left`/`frame_top`
+uniforms). The removed second sampling was a 1:1 texel fetch (fp32 coordinate error ~1e-7 against
+the 0.002 step needed to change a byte). The RmlUi full-screen and CRT paths are untouched.
 
 --- a/lib/aurora.cpp
 +++ b/lib/aurora.cpp
@@ -41,7 +39,7 @@ are untouched.
        {
          const std::array attachments{
              wgpu::RenderPassColorAttachment{
-@@ -670,12 +664,17 @@
+@@ -670,12 +664,15 @@
          // Copy EFB -> XFB (swapchain)
          set_present_viewport(pass, viewport, webgpu::g_graphicsConfig.surfaceConfiguration.width,
                               webgpu::g_graphicsConfig.surfaceConfiguration.height);
@@ -56,9 +54,7 @@ are untouched.
 +        } else if (postfx) {
 +          webgpu::postfx::draw(pass);
 +        } else {
-+          // 0242: the game frame is resampled straight into this pass; it used to be resampled by
-+          // its own pass into a viewport-sized texture that this pass then blitted one texel per
-+          // pixel.
++          // 0242: the game frame is resampled straight into this pass, with no intermediate target.
 +          webgpu::draw_present_source(pass, viewport);
          }
          if (rmlBindGroup && rmlOverlay) {
@@ -73,13 +69,12 @@ are untouched.
  
  static wgpu::Adapter g_adapter;
  wgpu::Instance g_instance;
-@@ -122,6 +121,11 @@
+@@ -122,6 +121,10 @@
    uint32_t samplerMode = 0;
    float frameWidth = 0.f;
    float frameHeight = 0.f;
-+  // 0242: the present viewport's top-left corner in the target (the swap chain texture). The pass
-+  // covers the whole window, so the area sampler needs the fragment's position relative to the
-+  // viewport, which is what the old viewport-sized resample target gave it.
++  // 0242: the present viewport's top-left corner in the swap chain texture. The pass covers the whole
++  // window, so the area sampler needs the fragment's position relative to the viewport.
 +  float frameLeft = 0.f;
 +  float frameTop = 0.f;
  };
@@ -184,15 +179,14 @@ are untouched.
    g_depthBuffer = {};
 --- a/lib/webgpu/gpu.hpp
 +++ b/lib/webgpu/gpu.hpp
-@@ -80,7 +80,11 @@
+@@ -80,7 +80,10 @@
  AuroraSampler get_resampler() noexcept;
  Viewport calculate_present_viewport(uint32_t surface_width, uint32_t surface_height, uint32_t content_width,
                                      uint32_t content_height) noexcept;
 -const TextureWithSampler& resample_present_source(const wgpu::CommandEncoder& encoder, const Viewport& viewport);
 +// 0242: draws the game frame (present_source) into the present pass at `viewport`, with the selected
 +// resampler; the caller has set the pass's viewport and scissor to it (aurora.cpp's
-+// set_present_viewport). Replaces a resample pass into a viewport-sized target that the present pass
-+// then blitted one-to-one.
++// set_present_viewport).
 +void draw_present_source(const wgpu::RenderPassEncoder& pass, const Viewport& viewport);
  void draw_clear(const wgpu::RenderPassEncoder& pass, bool clearColor, bool clearAlpha, bool clearDepth,
                  const Vec4<float>& clearColorValue, float clearDepthValue);

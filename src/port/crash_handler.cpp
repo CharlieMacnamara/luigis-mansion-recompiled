@@ -407,10 +407,9 @@ const char* phase() { return sPhase.load(std::memory_order_relaxed); }
 
 void setShuttingDown() {
     sShuttingDown.store(true, std::memory_order_relaxed);
-    // Before the flag's effect is relied on, the run stops being "running" in last_run_state.ini:
-    // a shutdown that takes longer than the watchdog's patience (or that a player kills because it
-    // does) ended normally, and must not bring up the recovery prompt as an unclean exit (issue
-    // #14's prompt). A crash from here on still overwrites it (recovery::onCrash).
+    // Before the flag's effect is relied on, the run stops being "running" in last_run_state.ini: a
+    // shutdown longer than the watchdog's patience (or killed by a player) ended normally, and must
+    // not bring up the recovery prompt as an unclean exit (issue #14). A crash still overwrites it.
     recovery::onExit();
 }
 
@@ -436,10 +435,9 @@ void startHangWatchdog() {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             const unsigned long long now = sHeartbeat.load();
             const char* phase = sPhase.load(std::memory_order_relaxed);
-            // Left the main loop for good (setShuttingDown): the shutdown sequence may spend a long
-            // time releasing the GPU objects and writing the caches, and the watcher has nothing
-            // left to watch. Reset as if it had progressed, so no report is built from a stall
-            // that was under way when the flag was set.
+            // Left the main loop for good (setShuttingDown): the shutdown may spend a long time
+            // releasing GPU objects and writing caches, and the watcher has nothing left to watch.
+            // Reset as if it had progressed, so no report is built from a stall under way at the flag.
             if (sShuttingDown.load(std::memory_order_relaxed)) {
                 last = now;
                 still = 0;

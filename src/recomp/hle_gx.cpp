@@ -52,9 +52,9 @@ bool sInDisplayList = false;  // GXBeginDisplayList..GXEndDisplayList: everythin
 // Fast-forward (skip.cpp): a frame that is not shown sends no draws or copies.
 bool dropDraw() { return gx::g_discardDraws && !sInDisplayList; }
 
-// Test-aid switches read from the environment. They are read once: a getenv per GX call walks the
-// environment (profiled as __findenv_locked on every light load and every display list), and none of
-// them can change while the game runs.
+// Test-aid switches, read from the environment once at start-up: a getenv per GX call walks the
+// environment (__findenv_locked on every light load and every display list), and none of them can
+// change while the game runs.
 const bool sHudTrace = std::getenv("LM_HUD_TRACE") != nullptr;
 const bool sTexgenLog = [] { const char* e = std::getenv("LM_TEXGEN_LOG"); return e && e[0] == '1'; }();
 const bool sIndLog = [] { const char* e = std::getenv("LM_IND_LOG"); return e && e[0] == '1'; }();
@@ -64,8 +64,8 @@ const bool sIndPattern = [] { const char* e = std::getenv("LM_IND_PATTERN"); ret
 const bool sLightTrace = std::getenv("LM_LIGHT_TRACE") != nullptr;
 const bool sGxAuditOn = [] { const char* e = std::getenv("LM_GX_AUDIT"); return e && e[0] == '1'; }();
 
-// One big-endian word (R,G,B,A) instead of four byte reads: this runs for every colour and fog
-// register the game sets.
+// One big-endian word (R,G,B,A) instead of four byte reads, for every colour and fog register the
+// game sets.
 GXColor color(u32 p) {
     const u32 v = rd32(p);
     return GXColor{u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v)};
@@ -355,10 +355,9 @@ struct VatEntry {
 u8 sDesc[GX_VA_MAX_ATTR] = {};           // GXAttrType per attribute
 VatEntry sVat[GX_MAX_VTXFMT][GX_VA_MAX_ATTR];
 // Bumped when a write to sDesc/sVat changes what vtxAttrSize/vtxDesc answer (gx::vtxLayoutVersion,
-// gx_bridge.h). A write of the value already shadowed must not bump it: J3D sets the same descriptor
-// list and attribute formats for every shape it draws (dozens per game frame), and a bump per write
-// made interp rebuild all 17 attributes of a layout per draw (macOS guest-thread sample profile:
-// attrSize 104 samples, vtxAttrSize 17, vtxDesc 20).
+// gx_bridge.h). Writing the value already shadowed must not bump it: J3D sets the same descriptor
+// list and formats for every shape, and a bump per write made interp rebuild all 17 attributes per
+// draw (macOS guest-thread sample: attrSize 104, vtxAttrSize 17, vtxDesc 20).
 u32 sVtxLayoutVersion = 0;
 
 int attrSlot(u32 attr) { return attr == GX_VA_NBT ? GX_VA_NRM : attr < GX_VA_MAX_ATTR ? int(attr) : -1; }
@@ -588,13 +587,10 @@ void gx::applyAccuracySettings() {
                 (r.efbColorDepth && r.efbBlend6 ? GX_AURORA_ACCURACY_EFB_BLEND : 0) |
                 (r.earlyZAlphaDepth ? GX_AURORA_ACCURACY_EARLY_Z : 0) |
                 // Merged split pairs (Aurora 0182) instead of resetting the draw cache after every
-                // split draw: the two halves are the same, consecutive draws just batch into both.
-                // This was set only above 30 (where a host replay paid for it), so at the game's own
-                // 30 every alpha-tested cut-out became two unbatched draw commands. Foyer on a base
-                // M1 (7-core GPU): 1280x960 15.5 -> 29.6 fps, GPU busy 25 -> 22 ms; the merged form
-                // is what every interpolated session already renders (docs/INTERPOLATION.md, the
-                // 578 px in 345 nursery frames difference from the exact split, and
-                // docs/RENDERING.md "Original 30: render-worker cost of the per-draw early-Z split").
+                // split draw: the two halves are the same config, and both batch. Foyer at the game's
+                // own 30 fps target, base M1 (7-core GPU): 1280x960 15.5 -> 29.6 fps, GPU busy 25 ->
+                // 22 ms. Exact split difference (578 px in 345 nursery frames): docs/INTERPOLATION.md,
+                // docs/RENDERING.md.
                 (r.earlyZAlphaDepth ? GX_AURORA_ACCURACY_EARLY_Z_MERGE : 0) |
                 (r.textureCopyFilter ? GX_AURORA_ACCURACY_COPY_FILTER : 0);
     // Enhanced lighting turns the 6-bit EFB (and with it 6-bit blending, the dither and the

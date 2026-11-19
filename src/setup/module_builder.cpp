@@ -44,15 +44,12 @@ namespace {
 // the module's frames, which Windows can only unwind with .pdata and Linux with .eh_frame
 // (+ the .eh_frame_hdr lookup table the linker writes).
 //
-// The optimisation level is appended by moduleCompileFlags() below. -O3 is safe for this code
-// because nothing here enables fast-math: -ffp-contract=off keeps every guest fmul/fadd
-// separate (arm64 would otherwise contract a*b+c into one fmadd), and without -ffast-math
-// (i.e. no -fassociative-math) the optimiser may vectorize but must not reassociate, so the
-// guest's arithmetic stays bit-identical to the -O2 build. What it buys is more inlining
-// inside each translation unit, which is where the hot guest call chains sit (the chunks are
-// contiguous address ranges). Calls into another chunk are plain f_XXXXXXXX(c) calls;
-// -flto=thin would expose those to the optimiser too, but it turns the link step into one
-// whole-module codegen pass (~25 MB of code), so it is not used here.
+// The optimisation level is appended by moduleCompileFlags() below. -O3 is safe for this code because
+// nothing here enables fast-math: -ffp-contract=off keeps every guest fmul/fadd separate (arm64 would
+// otherwise contract a*b+c into one fmadd), and without -ffast-math the optimiser may vectorize but
+// must not reassociate, so guest arithmetic stays bit-identical. It buys inlining inside each
+// translation unit, where the hot call chains sit; -flto=thin reaches across chunks but turns the link
+// into one whole-module codegen pass (~25 MB of code).
 #ifdef _WIN32
 // Windows: stack probes stay on (module_rt.cpp provides __chkstk: a generated function with
 // a frame above a page would otherwise skip the stack guard page and fault; SMS port fix).
@@ -107,14 +104,11 @@ constexpr const char* kExeSuffix = "";
 constexpr const char* kLinkerName = "ld.lld";
 #endif
 
-// The compile flags with the optimisation level last (it is not in the lists above because it
-// is the one flag worth A/B-ing on a machine: LM_MODULE_OPT=-O3 rebuilds the module at -O3 to
-// compare the guest thread's cost and LM_FRAME_DUMP output against the default). The level is
-// part of moduleKey, so a module built with another level is never reused by mistake.
-// -O3 stays opt-in: it is safe for guest arithmetic (-ffp-contract=off, no fast-math), but the
-// byte-identical frame-dump A/B this project asks for before changing a default could not be
-// completed here (the dumped frame numbers drift between runs, so the check needs content-aligned
-// frames on a quiet machine).
+// The compile flags with the optimisation level last. LM_MODULE_OPT=-O3 rebuilds the module at -O3 to
+// compare the guest thread's cost and LM_FRAME_DUMP output against the default; the level is part of
+// moduleKey, so a module built with another level is never reused. -O3 stays opt-in: safe for guest
+// arithmetic (-ffp-contract=off, no fast-math), but the byte-identical frame-dump A/B this project
+// asks for is not done, because the dumped frame numbers drift between runs.
 std::vector<std::string> moduleCompileFlags() {
     const char* opt = std::getenv("LM_MODULE_OPT");
     std::vector<std::string> flags = kCompileFlags;

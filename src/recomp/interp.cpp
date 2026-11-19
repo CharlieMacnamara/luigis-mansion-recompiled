@@ -148,11 +148,10 @@ struct ShadowLight {
 
 // --- per-tape host state (recycled) ---------------------------------------------
 // pairTapes gives each tape one array per kind it follows across game frames (the world* fields and
-// vertStep below), one entry per patch, written by the replays. Two tapes cannot share a block --
-// replayPair reads a's entries while it writes b's, and the queue can replay an older pair than the
-// newest (sQueue) -- so a block returns to this pool when its tape is destroyed, and the next tape
-// takes the smallest free one with room for its patches. Every tape allocated all seven per game
-// frame: 18 malloc + 39 free samples inside endTape.
+// vertStep below), one entry per patch. Two tapes cannot share a block: replayPair reads a's entries
+// while it writes b's, and the queue can replay an older pair than the newest (sQueue). A block comes
+// back to this pool when its tape is destroyed. Seven arrays per tape per game frame were 18 malloc +
+// 39 free in endTape.
 struct FreeArray {
     void* data = nullptr;
     u32 capacity = 0;  // elements
@@ -191,8 +190,8 @@ void freeArray(std::atomic<T>* p, u32 capacity) {
     if (!p) return;
     const u64 bytes = u64(capacity) * sizeof(T);
     std::lock_guard lk(sFreeArraysM);
-    // Make room by dropping the smallest block of this kind first: a block too small for the room
-    // the game draws now can never serve again, and the pool has to keep room for the ones that can.
+    // Drop the smallest block of this kind first: a block too small for the room the game draws can
+    // never serve again, and the pool has to keep room for the ones that can.
     while (sFreeArrayBytes + bytes > kFreeArrayBytes) {
         size_t smallest = sFreeArrays.size();
         for (size_t i = 0; i < sFreeArrays.size(); i++)
@@ -319,12 +318,10 @@ u32 usSince(std::chrono::steady_clock::time_point& t) {
     return us;
 }
 
-// A key -> value table whose entries live for one game frame (the occurrence counters of a scope or
-// value, pairTapes' key indexes): each entry carries the generation it was written in and an older
-// generation reads as absent, so a new tape bumps the generation instead of clearing the table and
-// rehashing its nodes (those clears took 96 + 60 + 43 samples of the guest thread).
-// Only tables probed by key, never iterated, are stamped. Keys never seen again are dropped once the
-// table holds a few tapes' worth, which keeps it bounded and makes that clear rare.
+// A key -> value table whose entries live for one game frame (occurrence counters, pairTapes' key
+// indexes): an entry carries the generation it was written in, so a new tape bumps the generation
+// instead of clearing and rehashing (those clears took 96 + 60 + 43 guest-thread samples). Only
+// tables probed by key, never iterated, are stamped; stale keys go once the table holds a few tapes.
 template <class V>
 class GenTable {
 public:
@@ -1716,8 +1713,8 @@ void beginTape() {
     sTextDepth = 0;
     std::fill(std::begin(sLastPosMtx), std::end(sLastPosMtx), -1);
     sLastProj = -1;
-    // A new tape: every key belongs to another game frame, so the occurrence counters of the one just
-    // captured read as absent (GenTable).
+    // A new tape: every key belongs to another game frame, so the counters of the tape just captured
+    // read as absent (GenTable).
     sTagOcc.nextFrame(4 * lastKeys + 4096);
     sValOcc.nextFrame(4 * lastKeys + 4096);
     sVirtBase = 0;
@@ -4407,10 +4404,8 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
         {
             // Per instance of this tape: its members, the jump vote and the five policies (snap /
             // force / fast / skin / tear below). Kept across presents with a generation stamp like
-            // GenTable: clearing the tables per present reallocated every instance's member list and
-            // freed five sets' nodes that the next present allocated again (replayPair runs twice per
-            // game frame at 60 Hz). `live` is what this present touched, in first-touch order; the
-            // loops that iterate it take no order from it.
+            // GenTable: clearing per present reallocated every member list and freed five sets' nodes
+            // (replayPair runs twice per game frame at 60 Hz). `live` is what this present touched.
             struct GroupRec {
                 std::vector<u32> members;
                 u32 voters = 0, jumped = 0;
@@ -4442,6 +4437,9 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                 const auto it = groups.find(g);
                 return it != groups.end() && it->second.gen == gen ? &it->second : nullptr;
             };
+            // Same lookup without inserting: the loops below walk `live`, and groupRec() could rehash
+            // the table under them.
+            const auto findRecMut = [&findRec](u64 g) -> GroupRec* { return const_cast<GroupRec*>(findRec(g)); };
             // The members, their world matrices in a and b, and per instance the median place of its
             // members in b: a member far from all the others (more than 4x the instance's median
             // spread and 250 units) skins nothing visible of it and has no say (the nursery bears' one
@@ -4488,7 +4486,7 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
             static std::vector<float> groupStep;  // per member: the median step of its instance's members
             groupStep.assign(members.size(), 1e9f);
             for (const u64 g : live) {
-                const std::vector<u32>& idx = groupRec(g).members;
+                const std::vector<u32>& idx = findRec(g)->members;  // live: no insert while iterating
                 {
                     static std::vector<float> st;
                     st.clear();
@@ -4547,7 +4545,7 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
             gstat.clear();
             if (groupLog) {
                 for (const u64 g : live) {
-                    const std::vector<u32>& idx = groupRec(g).members;
+                    const std::vector<u32>& idx = findRec(g)->members;
                     GStat& st = gstat[g];
                     st.members = u32(idx.size());
                     for (const u32 m : idx) {
@@ -4685,7 +4683,7 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                         int(skew), int(fast), int(skin));
             }
             for (const u64 g : live) {
-                GroupRec& r = groupRec(g);
+                GroupRec& r = *findRecMut(g);
                 if (r.jumped > 0 && (r.voters < 4 || 2 * r.jumped >= r.voters)) {
                     r.snap = 1;
                     if (sTrace) log("[interp] tape %llu: instance %016llX switched (%u of %u members jumped)", (unsigned long long)b.seq,
@@ -4711,7 +4709,7 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
             // turning half a turn shrank to a sliver: the bubbles faded between game frames).
             u32 snaps = 0, forced = 0;
             for (const u64 g : live) {
-                GroupRec& r = groupRec(g);
+                GroupRec& r = *findRecMut(g);
                 if ((r.fast && r.skin) || (r.tear && !r.snap)) r.force = 1;
                 snaps += r.snap, forced += r.force;
             }
@@ -4968,9 +4966,9 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                 continue;
             }
             bool ok;
-            // drawCentre is pure in (b, patch) — a lower_bound over b.slotCentres, then the centre of
-            // the draw's vertices — and the paths below ask for it up to four times per patch; ask
-            // once. Only position matrices use it.
+            // drawCentre is pure in (b, patch): a lower_bound over b.slotCentres, then the centre of
+            // the draw's vertices. The paths below ask for it up to four times per patch; ask once.
+            // Only position matrices use it.
             const f32* const ctr = p.kind == Kind::PosMtx ? drawCentre(b, p) : nullptr;
             const ViewPair* pivotVp = nullptr;  // a spinner / tumbler: its drawn centre is moved in a straight line
             if (p.kind == Kind::PosMtx && p.count == 12 && p.role == 0 && p.view < sViewToA.size() && sViewToA[p.view] == s32(q.view)) {

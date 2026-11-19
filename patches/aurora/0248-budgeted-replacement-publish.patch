@@ -37,7 +37,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 
 --- a/include/aurora/texture.hpp
 +++ b/include/aurora/texture.hpp
-@@ -62,6 +62,25 @@
+@@ -61,6 +61,25 @@
  /// Returns nullopt if the filename is invalid.
  std::optional<TextureSourceKey> parse_replacement_filename(std::string_view filename) noexcept;
  
@@ -63,29 +63,12 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
  /// Callback source for replacement files that do not live on the filesystem.
  ///
  /// read() loads the entire encoded file at `path` into outBytes, returning false if the file is
---- a/lib/gfx/texture.hpp
-+++ b/lib/gfx/texture.hpp
-@@ -91,6 +91,12 @@
- TextureHandle new_render_texture(uint32_t width, uint32_t height, u32 gxFormat, const char* label) noexcept;
- TextureHandle new_conv_texture(uint32_t width, uint32_t height, u32 gxFormat, const char* label) noexcept;
- void write_texture(TextureRef& ref, ArrayRef<uint8_t> data) noexcept;
-+// 0248: `rowCount` rows (in the format's blocks) of one mip level, starting at block row `firstRow`,
-+// from `data` (that many tightly packed texel rows). Same layout and upload path as write_texture,
-+// so a chain written row range by row range is identical to one written whole; lets a large
-+// replacement texture go up a slice per frame instead of all in the frame it finished decoding.
-+void write_texture_rows(TextureRef& ref, const uint8_t* data, uint32_t mip, uint32_t firstRow,
-+                        uint32_t rowCount) noexcept;
- }; // namespace aurora::gfx
- 
- struct GXTexObj_ {
 --- a/lib/gfx/texture.cpp
 +++ b/lib/gfx/texture.cpp
-@@ -268,7 +268,45 @@
-   wgpu::TextureView sampleTextureView = attachmentTextureView;
-   return std::make_shared<TextureRef>(std::move(texture), std::move(sampleTextureView),
+@@ -270,6 +270,44 @@
                                        std::move(attachmentTextureView), size, wgpuFormat, 1, gxFormat);
-+}
-+
+ }
+ 
 +// 0248: one row range of one mip level, the shape write_texture and write_texture_rows share. Keeping
 +// both on one code path is what makes a chunked upload identical to a whole-chain one.
 +namespace {
@@ -121,12 +104,13 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 +    };
 +    g_queue.WriteTexture(&dstView, data, bytesPerRow * rowCount * mipSize.depthOrArrayLayers, &dataLayout, &sliceSize);
 +  }
- }
++}
 +} // namespace
- 
++
  void write_texture(TextureRef& ref, ArrayRef<uint8_t> data) noexcept {
    ZoneScoped;
-@@ -297,19 +335,7 @@
+ 
+@@ -297,24 +335,18 @@
      const uint32_t dataSize = bytesPerRow * heightBlocks * mipSize.depthOrArrayLayers;
      CHECK(offset + dataSize <= data.size(), "write_texture: expected at least {} bytes, got {}", offset + dataSize,
            data.size());
@@ -147,22 +131,35 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
      offset += dataSize;
    }
    if (data.size() != UINT32_MAX && offset < data.size()) {
-@@ -317,6 +343,12 @@
+     Log.warn("write_texture: texture used {} bytes, but given {} bytes", offset, data.size());
    }
- }
- 
++}
++
 +void write_texture_rows(TextureRef& ref, const uint8_t* data, uint32_t mip, uint32_t firstRow,
 +                        uint32_t rowCount) noexcept {
 +  ZoneScoped;
 +  write_texture_mip_rows(ref, data, mip, firstRow, rowCount);
-+}
-+
+ }
+ 
  wgpu::SamplerDescriptor TextureBind::get_descriptor() const noexcept {
-   auto [minFilter, mipFilter] = wgpu_filter_mode(texObj.min_filter());
-   auto [magFilter, _] = wgpu_filter_mode(texObj.mag_filter());
+--- a/lib/gfx/texture.hpp
++++ b/lib/gfx/texture.hpp
+@@ -62,6 +62,12 @@
+ TextureHandle new_render_texture(uint32_t width, uint32_t height, u32 gxFormat, const char* label) noexcept;
+ TextureHandle new_conv_texture(uint32_t width, uint32_t height, u32 gxFormat, const char* label) noexcept;
+ void write_texture(TextureRef& ref, ArrayRef<uint8_t> data) noexcept;
++// 0248: `rowCount` rows (in the format's blocks) of one mip level, starting at block row `firstRow`,
++// from `data` (that many tightly packed texel rows). Same layout and upload path as write_texture,
++// so a chain written row range by row range is identical to one written whole; lets a large
++// replacement texture go up a slice per frame instead of all in the frame it finished decoding.
++void write_texture_rows(TextureRef& ref, const uint8_t* data, uint32_t mip, uint32_t firstRow,
++                        uint32_t rowCount) noexcept;
+ }; // namespace aurora::gfx
+ 
+ struct GXTexObj_ {
 --- a/lib/gfx/texture_replacement.cpp
 +++ b/lib/gfx/texture_replacement.cpp
-@@ -148,13 +148,42 @@
+@@ -147,13 +147,42 @@
  std::deque<LoadJob> s_highPriorityJobs;
  std::deque<LoadJob> s_lowPriorityJobs;
  std::deque<LoadCompletion> s_workerCompletions;
@@ -206,7 +203,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
  
  const ReplacementEntry* find_selected_entry_locked(const ReplacementKey& key) noexcept;
  ReplacementEntry* find_entry_locked(const ReplacementKey& key, uint64_t id) noexcept;
-@@ -881,6 +910,9 @@
+@@ -880,6 +909,9 @@
      s_workersPaused = false;
    }
    s_readyPublishes.clear();
@@ -216,11 +213,10 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
  }
  
  void queue_full_load(const EntryLoadSnapshot& entry) {
-@@ -925,20 +957,35 @@
+@@ -924,20 +956,35 @@
    return s_pendingFullLoads.size();
  }
  
--uint64_t converted_upload_bytes(const gfx::ConvertedTexture& texture) noexcept {
 +// One mip level's rows: `bytesPerRow` is how the upload data is packed (gfx::write_texture_rows),
 +// `budgetBytesPerRow` how the publish budget counts a row (256-byte alignment, as before 0248).
 +struct MipRowLayout {
@@ -230,7 +226,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 +};
 +
 +MipRowLayout mip_row_layout(const gfx::ConvertedTexture& texture, uint32_t mip) noexcept {
-   const auto info = gfx::format_info(texture.format);
++  const auto info = gfx::format_info(texture.format);
 +  const uint64_t width = std::max(texture.width >> mip, 1u);
 +  const uint64_t height = std::max(texture.height >> mip, 1u);
 +  const uint64_t widthBlocks = (width + info.blockWidth - 1) / info.blockWidth;
@@ -242,7 +238,8 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 +  };
 +}
 +
-+uint64_t converted_upload_bytes(const gfx::ConvertedTexture& texture) noexcept {
+ uint64_t converted_upload_bytes(const gfx::ConvertedTexture& texture) noexcept {
+-  const auto info = gfx::format_info(texture.format);
    uint64_t total = 0;
    for (uint32_t mip = 0; mip < texture.mips; ++mip) {
 -    const uint64_t width = std::max(texture.width >> mip, 1u);
@@ -261,7 +258,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
      if (mipBytes > UINT64_MAX - total) {
        return UINT64_MAX;
      }
-@@ -947,20 +994,20 @@
+@@ -946,20 +993,20 @@
    return total;
  }
  
@@ -291,7 +288,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
    const auto label = entry.label.empty() ? fmt::format("TextureReplacement {}", entry.id) : entry.label;
    const wgpu::Extent3D size{
        .width = replacement.width,
-@@ -988,7 +1035,9 @@
+@@ -987,7 +1034,9 @@
    auto handle = std::make_shared<gfx::TextureRef>(std::move(texture), std::move(textureView), wgpu::TextureView{}, size,
                                                    replacement.format, replacement.mips, gfx::InvalidTextureFormat);
    handle->isReplacement = true;
@@ -302,7 +299,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
    return handle;
  }
  
-@@ -1041,6 +1090,7 @@
+@@ -1040,6 +1089,7 @@
      const uint64_t id = cache == s_cacheByKey.end() ? 0 : cache->second.id;
      erase_cache_locked(key);
      if (id != 0) {
@@ -310,7 +307,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
        gx::texture::invalidate_replacement(id);
        gx::texture::invalidate_bindings();
      }
-@@ -1877,6 +1927,22 @@
+@@ -1696,6 +1746,22 @@
    }
    return gfx::texture_replacement::has_replacement(*obj_);
  }
@@ -333,7 +330,7 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
  } // namespace aurora::texture
  
  namespace aurora::gfx::texture_replacement {
-@@ -2008,50 +2074,137 @@
+@@ -1759,50 +1825,127 @@
    }
  
    StreamingStats stats;
@@ -382,11 +379,12 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 -      if (selected && !completion.texture.has_value()) {
 -        s_failedIds.insert(completion.entry.id);
 -      }
-+      const auto* entry = find_selected_entry_locked(s_publish->entry.key);
-+      stillSelected = entry != nullptr && entry->id == s_publish->entry.id;
-     }
+-    }
 -    if (!selected || !completion.texture.has_value()) {
 -      finish_full_load(completion.entry.id);
++      const auto* entry = find_selected_entry_locked(s_publish->entry.key);
++      stillSelected = entry != nullptr && entry->id == s_publish->entry.id;
++    }
 +    if (!stillSelected) {
 +      finish_full_load(s_publish->entry.id);
 +      s_publish.reset();
@@ -396,8 +394,11 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 -    const uint64_t bytes = converted_upload_bytes(*completion.texture);
 -    if (!publish_fits_budget(stats.publishes, stats.publishBytes, bytes)) {
 -      deferred.push_back(std::move(completion));
+-      continue;
+-    }
+-
+-    auto handle = create_converted_texture_handle(completion.entry, *completion.texture);
 +    // The rest of the publication, as far as this frame's budget goes: whole row ranges, mip by mip.
-+    bool unwritable = false;
 +    while (s_publish->nextMip < s_publish->texture.mips) {
 +      const auto layout = mip_row_layout(s_publish->texture, s_publish->nextMip);
 +      if (layout.rows == 0 || layout.budgetBytesPerRow == 0) {
@@ -408,14 +409,10 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 +      const uint64_t rowsLeft = budget > spent ? budget - spent : 0;
 +      const uint64_t rowsFit = rowsLeft / layout.budgetBytesPerRow;
 +      if (rowsFit == 0) {
-+        if (s_publish->written == 0) {
-+          // Not even one row fits, so this replacement could never start and would block every later
-+          // publication behind it. A row is at most maxTextureDimension2D * blockSize (64 KiB), so a
-+          // validated replacement cannot get here.
-+          unwritable = true;
-+        } else {
-+          deferred = true;
-+        }
++        // One row is at most maxTextureDimension2D * blockSize (64 KiB) against a 12 MiB budget, so
++        // the first row always fits; a later range waits for the next frame.
++        CHECK(s_publish->written != 0, "replacement publish: first row exceeds the frame budget");
++        deferred = true;
 +        break;
 +      }
 +      const auto rows = static_cast<uint32_t>(std::min<uint64_t>(rowsFit, uint64_t{layout.rows} - s_publish->nextRow));
@@ -435,16 +432,10 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
 +        s_publish->nextRow = 0;
 +      }
 +    }
-+    if (unwritable) {
-+      finish_full_load(s_publish->entry.id);
-+      s_publish.reset();
-       continue;
-     }
 +    if (s_publish->nextMip < s_publish->texture.mips) {
 +      break; // the budget is spent; the rest goes up next frame
 +    }
- 
--    auto handle = create_converted_texture_handle(completion.entry, *completion.texture);
++
 +    auto pending = std::move(*s_publish);
 +    s_publish.reset();
      bool published = false;
@@ -472,9 +463,10 @@ port logs it as the [texpack] line behind LM_TEXPACK_LOG (docs/TEXTURE_PACKS.md)
      gx::texture::invalidate_bindings();
      ++stats.publishes;
 -    stats.publishBytes += bytes;
-+    s_publishCompleted.fetch_add(1, std::memory_order_relaxed);
-   }
+-  }
 -  s_readyPublishes = std::move(deferred);
++    s_publishCompleted.fetch_add(1, std::memory_order_relaxed);
++  }
 +  if (deferred) {
 +    s_publishDeferredFrames.fetch_add(1, std::memory_order_relaxed);
 +  }

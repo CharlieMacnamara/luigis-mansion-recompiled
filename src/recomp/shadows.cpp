@@ -178,8 +178,8 @@ bool sCasterSnap = false;
 // LM_SHADOW_SNAP: 3 (default) consistent blend: the caster pass factored by the light's camera and
 // the receivers' shadow matrices rebuilt from the same blended light (interp::noteShadowLight);
 // 1 snap (shadows at 30 Hz); 0 blend each matrix on its own (inconsistent); 2 linear caster pass.
-// Read once: shadowSnap() runs per receiver batch (fn_8005DCA0 / fn_8005DD50, per object that
-// receives a shadow).
+// shadowSnap() runs per receiver batch (fn_8005DCA0 / fn_8005DD50, per object that receives a
+// shadow), so the switch is read into sShadowInterp once.
 const int sShadowInterp = [] { const char* e = std::getenv("LM_SHADOW_SNAP"); return e ? std::atoi(e) : 3; }();
 int shadowInterpMode() { return sShadowInterp; }
 bool shadowSnap() { return sShadowInterp == 1; }
@@ -189,9 +189,9 @@ bool shadowSnap() { return sShadowInterp == 1; }
 bool sGameplayLight = false;
 bool sFlashlightLight = false;
 
-// Test aids, read once: LM_NO_SHADOW=1 draws the frame without the game's shadows (strength 0, for
-// isolating them by difference), LM_ROOMS_LIT=1 makes rooms behave as lit, LM_SHADOW_LOG=<every>
-// logs each shadow setup (every 30 when set to 1).
+// Test aids: LM_NO_SHADOW=1 draws the frame without the game's shadows (strength 0, for isolating
+// them by difference), LM_ROOMS_LIT=1 makes rooms behave as lit, LM_SHADOW_LOG=<every> logs each
+// shadow setup (every 30 when set to 1).
 const bool sNoShadow = std::getenv("LM_NO_SHADOW") != nullptr;
 const bool sRoomsLit = std::getenv("LM_ROOMS_LIT") != nullptr;
 const bool sShadowLog = std::getenv("LM_SHADOW_LOG") != nullptr;

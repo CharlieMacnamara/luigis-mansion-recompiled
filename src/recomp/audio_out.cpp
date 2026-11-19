@@ -101,8 +101,8 @@ public:
             const float* h1 = h0 + kTaps;
             const float* x = &mHist[(i0 - (kZero - 1)) * mCh];
             // One accumulator per channel rather than a read-modify-write of the output vector: x and
-            // the output can alias as far as the compiler knows, so the old form could not keep the
-            // partial sums in registers. Same products, same order of additions.
+            // the output can alias as far as the compiler knows, so the partial sums stay in
+            // registers. Same products, same order of additions.
             float acc[kMaxChannels] = {};
             for (int j = 0; j < kTaps; j++) {
                 const float h = h0[j] + (h1[j] - h0[j]) * a;

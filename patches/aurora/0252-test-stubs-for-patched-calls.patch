@@ -1,12 +1,10 @@
 0252: test stubs for the calls the local patches add to command_processor/texture
 
-gx_fifo_tests and gx_texture_cache_tests have not linked since the patches that add calls into
-them: 0016 (enhanced lighting), 0009 (EFB copies to RAM), 0176 (6-bit blending), 0217 (variants),
-0250 (copy reclamation) and this series' 0240 (find_pipeline takes the draw's ShaderInfo). The
-test stubs cover the pre-patch surface only, so both binaries stopped at the link step and the FIFO
-and texture-cache suites were not run at all.
-
-The stubs are the disabled form of each call (no device in these tests): enhanced config disabled,
+gx_fifo_tests and gx_texture_cache_tests have not linked since 0016 (enhanced lighting), 0009 (EFB
+copies to RAM), 0176 (6-bit blending), 0217 (variants), 0250 (copy reclamation) and 0240
+(find_pipeline takes the draw's ShaderInfo) added calls into them: the test stubs cover the pre-patch
+surface only, so both binaries stopped at the link step and neither suite ran. The stubs are the
+disabled form of each call (no device in these tests): enhanced config disabled,
 sync_config/note_draw false, set_lights/scene_end no-ops, EFB copy ops empty, current_frame 0,
 evict_copy_slots no-op, the accuracy globals zeroed. 204 and 18 tests pass.
 
@@ -20,15 +18,14 @@ evict_copy_slots no-op, the accuracy globals zeroed. 204 and 18 tests pass.
  #include "internal.hpp"
  #include "webgpu/gpu.hpp"
  
-@@ -283,7 +284,48 @@
+@@ -283,7 +284,47 @@
  bool has_replacement(const GXTexObj_&) noexcept { return false; }
  bool has_replacement(const GXTexObj_&, const GXTlutObj_&) noexcept { return false; }
  } // namespace aurora::gfx::texture_replacement
 +
 +// --- Stubs for the calls local patches add to command_processor/texture ---
 +// (0016 enhanced lighting, 0009 EFB copies to RAM, 0176 6-bit blending, 0217 variants, 0250 copy
-+// reclamation, 0240's find_pipeline overload). The tests drive the FIFO and the texture cache
-+// without a device, so these are disabled/no-op forms, not fakes of the real behaviour.
++// reclamation, 0240's find_pipeline overload). No device in these tests: disabled/no-op forms.
 +namespace aurora::gx {
 +std::atomic<u32> g_accuracyFlags{0};
 +std::atomic<u32> g_texGenBeyondCount{0};
