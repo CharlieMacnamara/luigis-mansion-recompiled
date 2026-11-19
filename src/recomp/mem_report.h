@@ -18,5 +18,7 @@ void report();
 // module's heap allocations (HeapAlloc imports redirected), also summed per module.
 void trackInit();  // after aurora_initialize (the graphics driver and Dawn are loaded)
 void trackReport();
+// At a normal quit: the series' first and the session's last sample on one line, so growth is readable.
+void finalReport();
 
 }  // namespace recomp::mem

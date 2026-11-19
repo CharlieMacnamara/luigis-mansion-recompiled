@@ -445,8 +445,23 @@ void memReport() {
 // LM_TEXPACK_LOG: publishing one interval of replacements (Aurora 0248). A decoded replacement goes
 // up on the presenting thread within a per-frame budget, a large one over several frames; the line
 // shows the budget holding and what the publishing cost.
-static void publishReport(double seconds) {
+// texture_publish_stats hands out the worst frame since the previous call, so the peaks are collected
+// once a frame here: the interval ones feed the log line, the session ones the quit report.
+struct PublishPeak {
+    uint64_t bytes = 0, micros = 0;
+};
+PublishPeak sSessionPeak, sIntervalPeak;
+bool sPublishSeen = false;  // something was ever published (a session with packs off says nothing at quit)
+
+aurora::texture::TexturePublishStats pollPublish() {
     const auto s = aurora::texture::texture_publish_stats();
+    if (s.worstFrameBytes > sIntervalPeak.bytes) sIntervalPeak = {s.worstFrameBytes, s.worstFrameMicros};
+    if (s.worstFrameBytes > sSessionPeak.bytes) sSessionPeak = {s.worstFrameBytes, s.worstFrameMicros};
+    if (s.completed || s.evictions || s.deferredFrames || s.queued || s.inFlightBytes) sPublishSeen = true;
+    return s;
+}
+
+static void publishReport(double seconds, const aurora::texture::TexturePublishStats& s) {
     static uint64_t sPrevCompleted = 0, sPrevBytes = 0, sPrevDeferred = 0, sPrevEvictions = 0;
     const uint64_t published = s.completed - sPrevCompleted;
     const uint64_t bytes = s.publishedBytes - sPrevBytes;
@@ -460,13 +475,29 @@ static void publishReport(double seconds) {
     const double span = std::max(seconds, 1e-3);
     log("[texpack] %.1f s: %llu published, worst frame %.1f MB in %.1f ms, %llu frames over the %.0f MB budget, "
         "%llu queued + %.1f MB in flight, %.1f MB published (%.1f MB/s), %llu evicted",
-        span, (unsigned long long)published, double(s.worstFrameBytes) / kMb, double(s.worstFrameMicros) / 1000.0,
+        span, (unsigned long long)published, double(sIntervalPeak.bytes) / kMb, double(sIntervalPeak.micros) / 1000.0,
         (unsigned long long)deferred, double(s.budgetBytes) / kMb, (unsigned long long)s.queued,
         double(s.inFlightBytes) / kMb, double(bytes) / kMb, double(bytes) / kMb / span, (unsigned long long)evicted);
+    sIntervalPeak = {};
+}
+
+void report() {
+    const auto s = pollPublish();  // also the last frame's publishing: no report reads it afterwards
+    if (!sPublishSeen) return;
+    constexpr double kMb = 1024.0 * 1024.0;
+    log("[texpack] session: %llu published, %llu evicted, %llu deferred frames, worst frame %.1f MB in %.0f us",
+        (unsigned long long)s.completed, (unsigned long long)s.evictions, (unsigned long long)s.deferredFrames,
+        double(sSessionPeak.bytes) / kMb, double(sSessionPeak.micros));
+    // A replacement part written at quit is the only difference between a clean end and one that
+    // stopped mid-publish: nothing flushes the rest at exit.
+    if (s.queued || s.inFlightBytes)
+        log("[texpack] session ended with %llu queued and %.1f MB unwritten", (unsigned long long)s.queued,
+            double(s.inFlightBytes) / kMb);
 }
 
 void hostFrame() {
     if (!sInit) return;
+    const auto pub = pollPublish();
     // LM_TEXPACK_LOG=<s>: the stats line every s seconds.
     static const double sLogEvery = [] {
         const char* v = std::getenv("LM_TEXPACK_LOG");
@@ -482,7 +513,7 @@ void hostFrame() {
         if (elapsed >= sLogEvery) {
             sLast = now;
             memReport();
-            publishReport(elapsed);
+            publishReport(elapsed, pub);
         }
     }
     // LM_TEXPACK_AT=<frame>:<action>[,<action>...][;<frame>:...] (see the top of the file).

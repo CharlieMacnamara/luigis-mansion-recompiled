@@ -13,6 +13,8 @@ namespace recomp::precache {
 void configure();  // before aurora_initialize: worker thread count (LM_PIPELINE_THREADS)
 void init();       // after aurora_initialize, before the first frame: logging, precache list, GX accuracy flags
 void frame();      // host thread, once per frame (inside the ImGui frame): stats log, "compiling" indicator
+// At a normal quit: pipelines built on demand and the stalls they caused (what the shipped list misses)
+void report();
 
 struct Progress {
     uint32_t done = 0, total = 0;  // background precache

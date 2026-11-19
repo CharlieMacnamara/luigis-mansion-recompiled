@@ -464,4 +464,15 @@ void frame() {
     }
 }
 
+void report() {
+    AuroraPipelineStats s{};
+    aurora_pipeline_cache_get_stats(&s);
+    if (s.demandCreated == 0 && s.stalledDraws == 0 && s.droppedDraws == 0) return;  // nothing was missing
+    // A pipeline nothing precached is compiled in play for this PC alone; only the shipped list keeps
+    // it out of a later session's first frames of a room.
+    static const char kHint[] = "; tools/pipelines/pipelines.py build folds them into data/pipelines.bin";
+    log("[precache] session: %u on demand, %u stalled draws (%u dropped), worst stall %.1f ms%s", s.demandCreated,
+        s.stalledDraws, s.droppedDraws, s.maxStallNs / 1e6, s.demandCreated ? kHint : "");
+}
+
 }  // namespace recomp::precache

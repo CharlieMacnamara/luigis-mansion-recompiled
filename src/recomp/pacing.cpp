@@ -501,6 +501,7 @@ struct Governor {
     };
     std::deque<Interval> intervals;  // the last second's start intervals (no hitches)
     u32 hitches = 0, slowdowns = 0;
+    double worstIv = 0;  // s: the worst start interval judged this session (the quit report)
 };
 Governor sGov;
 
@@ -544,6 +545,7 @@ void governFrame(Clock::time_point start, double expected, double target, bool s
     // period shrinks every frame: judging the last second against the newest one counted on-time
     // frames as late and locked a 90 fps target at 20-45 fps).
     g.intervals.push_back({start, iv, iv > expected * 1.08, iv > expected * 1.25});
+    if (iv > g.worstIv) g.worstIv = iv;  // (hitches are counted apart: they are not judged)
     if (sDipOn) {
         if (iv > expected * 1.08) sDip.late++;
         if (iv > expected * 1.25) sDip.misses++, sDip.worst = std::max(sDip.worst, iv);
@@ -1083,6 +1085,14 @@ const char* status() { return sStatus; }
 float presentedFps() {
     if (sStarts.size() < 2) return 0.0f;
     return float(double(sStarts.size() - 1) / secs(sStarts.back() - sStarts.front()));
+}
+
+void report() {
+    const Governor& g = sGov;
+    // Frames paced but never judged (a short run, or a mode that never repeats) say nothing.
+    if (g.worstIv <= 0 && g.slowdowns == 0 && g.hitches == 0) return;
+    log("[pacing] session: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps", g.slowdowns, g.hitches,
+        g.worstIv * 1e3, g.worstIv > 0 ? 1.0 / g.worstIv : 0.0);
 }
 
 }  // namespace recomp::pacing

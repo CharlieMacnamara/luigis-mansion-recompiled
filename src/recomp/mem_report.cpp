@@ -159,7 +159,17 @@ Proc sample() {
     return p;
 }
 
+// The series' first sample, kept for the quit report so one line shows how far private memory and
+// the texture cache moved over the session. Held while a report is written: the sampler thread and
+// the quit path never interleave a line or read the first sample half-written.
+std::mutex sSeriesMutex;
+struct FirstSample {
+    bool have = false;
+    double privateMb = 0, textureMb = 0;
+} sFirst;
+
 void writeReport(double t) {
+    std::lock_guard lk(sSeriesMutex);
     const auto t0 = Clock::now();
     const Proc p = sample();
     char gpu[96] = "", heap[48] = "";
@@ -170,6 +180,7 @@ void writeReport(double t) {
     AuroraMemStats a{};
     aurora_mem_stats(&a);
     constexpr double kMb = 1024.0 * 1024.0;
+    if (!sFirst.have) sFirst = {true, p.privateMb, a.textureBytes / kMb};
     log("[mem] aurora: textures %llu (%.0f MB), texture objects %llu, content cache %llu (%.0f MB), TLUTs %llu, copy "
         "textures %llu, copy cache %llu (%.0f MB), bind groups %llu, samplers %llu, pipelines %llu, shader modules %llu, "
         "EFB-to-RAM copies %llu, byte buffers %llu (%.0f MB), decoded %llu, written %llu, guest copies %llu",
@@ -232,6 +243,20 @@ void report() {
         sPendingT = std::chrono::duration<double>(now - sStart).count();
     }
     sWake.notify_one();
+}
+
+void finalReport() {
+    std::lock_guard lk(sSeriesMutex);
+    // No sample was taken this session (LM_MEM_LOG=0): there is no series to compare against.
+    if (!sFirst.have) return;
+    const Proc p = sample();
+    AuroraMemStats a{};
+    aurora_mem_stats(&a);
+    constexpr double kMb = 1024.0 * 1024.0;
+    log("[mem] session: private %.0f MB first, %.0f MB last (working set peak %.0f MB); aurora textures %.0f MB "
+        "first, %.0f MB last; %llu pipelines, %llu texture objects",
+        sFirst.privateMb, p.privateMb, p.peakMb, sFirst.textureMb, a.textureBytes / kMb, (unsigned long long)a.pipelines,
+        (unsigned long long)a.texObjects);
 }
 
 }  // namespace recomp::mem

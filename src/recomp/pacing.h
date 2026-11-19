@@ -47,6 +47,9 @@ bool vsyncOn();
 // the refresh (VSync off, variable refresh, unknown refresh rate).
 float fixedRefreshFps(int fps);
 float presentedFps();
+// At a normal quit: the governor's totals and the worst interval it judged. Timer only, so it works
+// without present timing and LM_PERF_LOG.
+void report();
 // Per-frame GPU completion tracking (Aurora 0197 present timing: a helper thread polls each frame's
 // OnSubmittedWorkDone): Windows only. On Linux/Vulkan it made the GPU stop completing work within
 // about 20 s (issue #2, NVIDIA: a frozen picture on Wayland, a failed fence or device lost on X11;

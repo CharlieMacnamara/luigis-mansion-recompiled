@@ -559,6 +559,12 @@ int main(int argc, char* argv[]) {
     vi::stopTimer();
     frame::stop();
     audio::outShutdown();
+    // Quit-time totals: the per-interval lines carry none, and _Exit leaves no other hook. Aurora's
+    // counters are still live here.
+    pacing::report();
+    precache::report();
+    texpacks::report();
+    mem::finalReport();
     texpacks::shutdown();
     aurora_shutdown();
     port::recovery::onExit();
