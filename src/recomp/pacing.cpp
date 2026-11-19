@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -504,10 +505,65 @@ struct Governor {
     };
     std::deque<Interval> intervals;  // the last second's start intervals (no hitches)
     u32 hitches = 0, slowdowns = 0;
+    u32 longHitches = 0;                   // hitches over 1 s this session (a load, a room change)
+    double worstLongHitch = 0;             // s: the longest of them
+    Clock::time_point worstLongHitchAt{};  // when it started
     double worstIv = 0;  // s: the worst start interval judged this session (the quit report)
 };
 Governor sGov;
-u32 sHitchLogged = 0;  // [hitch] lines per run, shared by the scheduled and the uncapped path
+u32 sHitchLogged = 0;    // [hitch] lines per run, shared by the scheduled and the uncapped path
+u32 sHitchUnlogged = 0;  // hitches counted after that cap (the session line carries the count)
+constexpr u32 kHitchLines = 64;
+
+// When the previous frame ended, and the phase in force then. A hitch's own phase is useless: main.cpp
+// sets "game loop: frame pacing wait" right before beforeFrame, so all 212 [hitch] lines of a
+// 56-minute session named the wait. The step that was running when the time went is here: a load or a
+// compile is inside the frame (little off-frame time), a starved host is after it (most of the gap).
+Clock::time_point sLastEndTime{};
+const char* sLastEndPhase = "?";
+Clock::time_point sUncappedPrev{};  // the previous frame's start on the uncapped path (its hitch test)
+
+// One [hitch] line per hitch, up to kHitchLines a run: the first ones say the most, and a session of
+// loads and compiles spent the 64 in its first minutes and then said nothing about the 94 s stall it
+// later contained. Past the cap one line says logging stopped; report() carries the totals.
+void logHitch(const char* fmt, ...) {
+    if (sHitchLogged >= kHitchLines) {
+        sHitchUnlogged++;
+        return;
+    }
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    log("%s", line);
+    if (++sHitchLogged == kHitchLines)
+        log("[hitch] logging stopped after %u lines (hitches since are counted in the session line)", kHitchLines);
+}
+
+// A hitch is counted apart from the judged intervals (a load is not the PC failing to hold the rate),
+// but that also kept it out of the session line's worst interval: a session with a 94 s stall reported
+// "worst interval 34.2 ms". Hitches over 1 s are counted and timed for report().
+void countHitch(Clock::time_point start, double iv) {
+    Governor& g = sGov;
+    g.hitches++;
+    if (iv >= 1.0) {
+        g.longHitches++;
+        if (iv > g.worstLongHitch) g.worstLongHitch = iv, g.worstLongHitchAt = start;
+    }
+    if (sDipOn) {
+        sDip.hitches++;
+        sDip.worst = std::max(sDip.worst, iv);
+    }
+}
+
+// The play clock the session lines share: started with the first snapshot (the first frame, or the
+// start of a shader hold now that main asks for one there), so a long hitch's "at 1284.2 s of play" is
+// the same elapsed time as the "session @1284s" line printed around it.
+Clock::time_point playT0() {
+    static const Clock::time_point t0 = Clock::now();
+    return t0;
+}
 
 // After this frame's start (all waits done). `expected`: the period it was scheduled at.
 void governFrame(Clock::time_point start, double expected, double target, bool sameMode) {
@@ -518,19 +574,15 @@ void governFrame(Clock::time_point start, double expected, double target, bool s
     const double iv = secs(start - prev);
     while (!g.intervals.empty() && start - g.intervals.front().t > std::chrono::milliseconds(1000)) g.intervals.pop_front();
     if (iv > std::max(3.0 * expected, expected + 0.05)) {
-        g.hitches++;  // a load or compile: not a sign the PC cannot hold the rate
+        countHitch(start, iv);  // a load or compile: not a sign the PC cannot hold the rate
         // Name the hitch: the playtest's remaining dips were 100-235 ms single frames, and the log
-        // could not say whether they were a room load, a shader compile or the host being starved. The
-        // phase is what main.cpp set before the frame (setPhase); the guest frame count says where.
-        if (sHitchLogged < 64) {  // a run's first hitches are the informative ones; keep logs bounded
-            sHitchLogged++;
-            log("[hitch] %.1f ms at a %.1f ms target (%u guest frames, phase \"%s\")", iv * 1e3, expected * 1e3,
-                frame::guestFrames(), port::phase() ? port::phase() : "?");
-        }
-        if (sDipOn) {
-            sDip.hitches++;
-            sDip.worst = std::max(sDip.worst, iv);
-        }
+        // could not say whether they were a room load, a shader compile or the host being starved.
+        // The phase is the one in force when the previous frame ended (setPhase), off-frame the part
+        // of the gap after that end; the guest frame count says where.
+        const double off =
+            sLastEndTime == Clock::time_point{} ? 0.0 : std::clamp(secs(start - sLastEndTime), 0.0, iv);
+        logHitch("[hitch] %.1f ms at a %.1f ms target (%u guest frames, phase \"%s\", off-frame %.1f ms)", iv * 1e3,
+                 expected * 1e3, frame::guestFrames(), sLastEndPhase, off * 1e3);
         g.judgeFrom = std::max(g.judgeFrom, start + std::chrono::milliseconds(1000));
         g.intervals.clear();
         return;
@@ -853,21 +905,23 @@ void dipReport() {
     dipReset();
 }
 
+}  // namespace
+
 // Once a minute on the host thread (recomp/session_report.h), on its own interval rather than
-// LM_MEM_LOG's so the snapshot survives the [mem] series being off. [mem] is not called here: its
-// sample and lock stay on the sampler thread (issue #43).
-void sessionReport() {
-    static const Clock::time_point sStart = Clock::now();
-    static Clock::time_point sLast = sStart;
+// LM_MEM_LOG's so the snapshot survives the [mem] series being off. Called from beforeFrame, and from
+// main's shader-preparation branch, which continues before beforeFrame is reached: a start-up hold
+// longer than a minute printed none of the lines the snapshots were added for. [mem] is not called
+// here: its sample and lock stay on the sampler thread (issue #43).
+void sessionSnapshot() {
+    static Clock::time_point sLast = playT0();
     const auto now = Clock::now();
     if (now - sLast < std::chrono::seconds(60)) return;
     sLast = now;
-    const double at = secs(now - sStart);
+    const double at = secs(now - playT0());
     report(at);
     precache::report(at);
     texpacks::report(at);
 }
-}  // namespace
 
 void beforeFrame() {
     // The host thread waits for each frame's scheduled start (SDL_DelayPrecise); at normal priority
@@ -880,7 +934,7 @@ void beforeFrame() {
     dipReport();
     perfReport();
     mem::report();
-    sessionReport();
+    sessionSnapshot();
     vblankFollowWindow();
     const auto now = Clock::now();
     const Clock::time_point prevFrameTime = sFrameTime;
@@ -912,22 +966,17 @@ void beforeFrame() {
         sCur.mode = 'U';
         sCur.target = 0;
         // Nothing is scheduled, so a hitch is a frame far longer than a presented one. The pacer cannot
-        // tell a load from a starved host, but the phase and the guest frame count still name it.
-        static Clock::time_point sPrevStart{};
-        if (sPrevStart != Clock::time_point{} && now - sPrevStart > std::chrono::milliseconds(50)) {
-            const double iv = secs(now - sPrevStart);
-            sGov.hitches++;
-            if (sHitchLogged < 64) {
-                sHitchLogged++;
-                log("[hitch] %.1f ms at an uncapped rate (%u guest frames, phase \"%s\")", iv * 1e3,
-                    frame::guestFrames(), port::phase() ? port::phase() : "?");
-            }
-            if (sDipOn) {
-                sDip.hitches++;
-                sDip.worst = std::max(sDip.worst, iv);
-            }
+        // tell a load from a starved host, but the phase of the previous frame's end and the guest
+        // frame count still name it (as on the scheduled path).
+        if (sUncappedPrev != Clock::time_point{} && now - sUncappedPrev > std::chrono::milliseconds(50)) {
+            const double iv = secs(now - sUncappedPrev);
+            countHitch(now, iv);
+            const double off =
+                sLastEndTime == Clock::time_point{} ? 0.0 : std::clamp(secs(now - sLastEndTime), 0.0, iv);
+            logHitch("[hitch] %.1f ms at an uncapped rate (%u guest frames, phase \"%s\", off-frame %.1f ms)",
+                     iv * 1e3, frame::guestFrames(), sLastEndPhase, off * 1e3);
         }
-        sPrevStart = now;
+        sUncappedPrev = now;
         return;
     }
     const bool vrr = vrrActive();
@@ -1087,16 +1136,22 @@ void beforeEnd() {
 }
 
 // Host cost per frame (begin to end of aurora_end_frame), the one stage measurable without present
-// timing. A 1 ms histogram keeps the quit line O(1) per frame; 200 ms and over share a bin.
+// timing. A 1 ms histogram keeps the quit line O(1) per frame; bin 200 is "200 ms and over",
+// open-ended, and the true maximum is kept apart so a 94 s frame is not printed as "max 200.0" ms.
 u32 sHostHist[201];
 u64 sHostFrames = 0;
+double sHostMaxMs = 0;
 
 void recordHost(double ms) {
     sHostFrames++;
     sHostHist[std::min<size_t>(size_t(ms), 200)]++;
+    sHostMaxMs = std::max(sHostMaxMs, ms);
 }
 
 void afterFrame() {
+    // What the next [hitch] line names: the phase this frame ended in and when (sLastEndTime).
+    sLastEndTime = Clock::now();
+    sLastEndPhase = port::phase() ? port::phase() : "?";
     if (!sPacing && !sLog && !keepWarmOn()) return;
     FrameRec r = sCur;
     r.frame = aurora_frame_counter();
@@ -1126,6 +1181,17 @@ void afterFrame() {
     if (!enabled && presentTimingAvailable()) aurora_present_timing_enable(enabled = true);
 }
 
+void noteHoldFrame() {
+    // main's shader-preparation branch presents frames without beforeFrame/afterFrame: without this,
+    // the first paced frame after a hold would be measured as one hitch the length of the hold (and
+    // one "stall over 1 s" in the session line for every start-up hold).
+    sGov.prevStart = Clock::time_point{};
+    sGov.intervals.clear();
+    sUncappedPrev = Clock::time_point{};
+    sLastEndTime = Clock::now();
+    sLastEndPhase = port::phase() ? port::phase() : "?";
+}
+
 // (Fifo: the swap chain's wait happens in aurora_begin_frame, after beforeFrame: the time the
 // replay starts is the better estimate there.)
 Clock::time_point frameTime() { return sPacing && sMode != Mode::Fifo ? sFrameTime : Clock::now(); }
@@ -1138,7 +1204,7 @@ float presentedFps() {
 void report(double atSeconds) {
     const SessionAt marker(atSeconds);
     const Governor& g = sGov;
-    char host[64] = "";
+    char host[96] = "";
     if (sHostFrames != 0) {
         const auto at = [](double p) {
             u64 seen = 0;
@@ -1148,14 +1214,35 @@ void report(double atSeconds) {
             }
             return 200.0;
         };
-        std::snprintf(host, sizeof(host), ", host %.1f/%.1f/%.1f ms per frame median/p95/max", at(0.50), at(0.95),
-                      at(1.0));
+        // A percentile that fell in the open-ended 200 ms bin is a floor, not a value; the max is exact.
+        const auto pct = [&](double p, char* out, size_t cap) {
+            const double v = at(p);
+            if (v >= 200.0 && sHostMaxMs > 200.0) std::snprintf(out, cap, ">200");
+            else std::snprintf(out, cap, "%.1f", v);
+        };
+        char med[16], p95[16];
+        pct(0.50, med, sizeof(med));
+        pct(0.95, p95, sizeof(p95));
+        std::snprintf(host, sizeof(host), ", host %s/%s/%.1f ms per frame median/p95/max", med, p95, sHostMaxMs);
     }
+    // Hitches were counted apart from the judged intervals, so a session with a 94 s stall reported
+    // "worst interval 34.2 ms": hitches over 1 s are named here with the play time they started at.
+    char longHitches[96] = "";
+    if (g.longHitches != 0) {
+        const double at = std::max(0.0, secs(g.worstLongHitchAt - playT0()));
+        std::snprintf(longHitches, sizeof(longHitches), ", %u hitches over 1 s (longest %.1f s, at %.1f s of play)",
+                      g.longHitches, g.worstLongHitch, at);
+    }
+    char unlogged[48] = "";
+    if (sHitchUnlogged != 0) std::snprintf(unlogged, sizeof(unlogged), ", %u hitches not logged", sHitchUnlogged);
     if (g.worstIv > 0) {
-        log("[pacing] session%s: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps%s", marker.c_str(),
-            g.slowdowns, g.hitches, g.worstIv * 1e3, 1.0 / g.worstIv, host);
-    } else if (g.slowdowns != 0 || g.hitches != 0 || sHostFrames != 0) {
-        log("[pacing] session%s: %u slowdowns, %u hitches%s", marker.c_str(), g.slowdowns, g.hitches, host);
+        log("[pacing] session%s: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps%s%s%s", marker.c_str(),
+            g.slowdowns, g.hitches, g.worstIv * 1e3, 1.0 / g.worstIv, host, longHitches, unlogged);
+    } else if (g.slowdowns != 0 || g.hitches != 0 || sHostFrames != 0 || atSeconds >= 0) {
+        // atSeconds >= 0 is a snapshot: with no paced frame yet (a start-up shader hold, session @Ns)
+        // the line says the run is alive, which is what the snapshots are in the log for.
+        log("[pacing] session%s: %u slowdowns, %u hitches%s%s%s", marker.c_str(), g.slowdowns, g.hitches, host,
+            longHitches, unlogged);
     }
 }
 

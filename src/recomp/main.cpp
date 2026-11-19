@@ -19,6 +19,7 @@
 #include "port/update.h"
 #include "recomp/audio.h"
 #include "recomp/cpu_qos.h"
+#include "recomp/env.h"
 #include "recomp/mem_report.h"
 #include "recomp/frame.h"
 #include "recomp/gx_bridge.h"
@@ -314,7 +315,7 @@ int main(int argc, char* argv[]) {
     // LM_OFFSCREEN=1 (testing: automated runs on a machine someone is using): the window is moved far
     // outside every display, so it renders and presents as usual but is never seen (a hidden window
     // pauses the game; Start-Process -WindowStyle Hidden does not hide SDL's window).
-    if (std::getenv("LM_OFFSCREEN"))
+    if (envFlag("LM_OFFSCREEN"))
         if (SDL_Window* w = aurora_get_window()) {
 #ifdef __APPLE__
             // macOS keeps windows on a display whatever position is asked for: fully transparent
@@ -513,6 +514,9 @@ int main(int argc, char* argv[]) {
         if (exiting || paused) continue;
         if (hold) {
             port::setPhase("game loop: shader preparation frame");
+            // The once-a-minute session lines, which this branch otherwise skips (beforeFrame is not
+            // called here): the start-up hold is the case they were added for.
+            pacing::sessionSnapshot();
             const auto beginAt = SteadyClock::now();
             if (!aurora_begin_frame()) continue;
             const double beginMs = std::chrono::duration<double, std::milli>(SteadyClock::now() - beginAt).count();
@@ -526,6 +530,9 @@ int main(int argc, char* argv[]) {
             // then always free, so the render worker never waits for one inside Dawn, where the wait
             // holds the device lock every pipeline creation needs.
             precache::holdFramePause(beginMs);
+            // A hold frame is not a paced frame: the next interval starts here, not at the last paced
+            // frame's end (a hold would otherwise be reported as one hitch of its whole length).
+            pacing::noteHoldFrame();
             if (menu::quitRequested()) break;
             continue;
         }
@@ -552,8 +559,10 @@ int main(int argc, char* argv[]) {
         pacing::beforeEnd();
         port::setPhase("game loop: aurora_end_frame (GX FIFO drain, hand-off to the render worker)");
         aurora_end_frame();
-        port::setPhase("game loop");
+        // afterFrame records the phase the frame ends in, which is what a later [hitch] line names:
+        // the generic marker goes after it so the step that overran is still visible there.
         pacing::afterFrame();
+        port::setPhase("game loop");
         interp::hostMark(3);
         frame::pace();
         interp::hostMark(4);

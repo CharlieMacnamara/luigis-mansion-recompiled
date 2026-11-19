@@ -51,6 +51,14 @@ float presentedFps();
 // the game runs (atSeconds = seconds of play). Timer only, so it needs neither present timing nor
 // LM_PERF_LOG.
 void report(double atSeconds = -1);
+// The once-a-minute snapshot of the session lines (report() and the precache / texture-pack totals):
+// from beforeFrame while the game runs, and from main's shader-preparation branch, which continues
+// before beforeFrame is reached (a start-up hold longer than a minute printed none of them).
+void sessionSnapshot();
+// A shader-preparation frame (the precache hold) is presented without beforeFrame/afterFrame: this
+// closes the pacing interval, so the first frame after a hold is not measured as one hitch lasting
+// the whole hold.
+void noteHoldFrame();
 // Per-frame GPU completion tracking (Aurora 0197 present timing: a helper thread polls each frame's
 // OnSubmittedWorkDone): Windows only. On Linux/Vulkan it made the GPU stop completing work within
 // about 20 s (issue #2, NVIDIA: a frozen picture on Wayland, a failed fence or device lost on X11;

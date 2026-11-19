@@ -16,6 +16,10 @@
 #include <initializer_list>
 #include <thread>
 
+namespace recomp {
+void log(const char* fmt, ...);  // runtime.cpp: every other log line's sink (stdout)
+}
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -372,11 +376,16 @@ void dumpAllThreads(const char* reason) {
 
 std::atomic<HangDetailFn> sHangDetail{nullptr};
 
-// One "[hang]" line: stderr (Linux: last_run.log through the launcher) and last_run.log (Windows).
+// One "[hang]" line (no trailing newline): stdout through the sink every other log line uses
+// (recomp/runtime.cpp), so a playtest captured with `> run.log` has the line that explains a freeze,
+// and stderr as before (Linux: last_run.log through the launcher). recovery::logLine alone is
+// Windows-only, so the 56-minute session's 94 s stall was missing from a redirected log.
 void hangLine(const char* line) {
-    std::fputs(line, stderr);
-    std::fflush(stderr);
-    recovery::logLine(line, std::strlen(line));
+    recomp::log("%s", line);
+    if (!recovery::stdioInLog()) {  // else stdout already writes into the run log: one copy there
+        std::fprintf(stderr, "%s\n", line);
+        std::fflush(stderr);
+    }
 }
 
 }  // namespace
@@ -390,7 +399,7 @@ void reportStall(const char* what, bool dumpThreads) {
     char detail[512] = "";
     if (const HangDetailFn fn = sHangDetail.load(std::memory_order_acquire)) fn(detail, sizeof(detail), false);
     char line[1024];
-    std::snprintf(line, sizeof(line), "[hang] %s%s%s\n", what, detail[0] ? "; " : "", detail);
+    std::snprintf(line, sizeof(line), "[hang] %s%s%s", what, detail[0] ? "; " : "", detail);
     hangLine(line);
     if (dumpThreads) {
         static std::atomic<int> sDumps{0};
@@ -447,10 +456,9 @@ void startHangWatchdog() {
             if (now != last || phase == nullptr) {  // progress, or waiting on purpose (window paused)
                 if (still >= 15 && stalledIn) {
                     char line[256];
-                    std::snprintf(line, sizeof(line), "[hang] %.0f s after start: main thread continued after %d s (%s)\n",
+                    std::snprintf(line, sizeof(line), "[hang] %.0f s after start: main thread continued after %d s (%s)",
                                   up(), still, stalledIn);
-                    std::fputs(line, stderr);
-                    recovery::logLine(line, std::strlen(line));
+                    hangLine(line);
                     recovery::noteHang(nullptr);
                 }
                 last = now;
@@ -471,7 +479,7 @@ void startHangWatchdog() {
                 if (const HangDetailFn fn = sHangDetail.load(std::memory_order_acquire)) fn(detail, sizeof(detail), false);
                 char line[1024];
                 std::snprintf(line, sizeof(line),
-                              "[hang] %.0f s after start: main thread has not returned to its loop for %d s (%s)%s%s\n", up(),
+                              "[hang] %.0f s after start: main thread has not returned to its loop for %d s (%s)%s%s", up(),
                               still, phase, detail[0] ? "; " : "", detail);
                 // Windows: also last_run.log. While the game is still starting, this is the reason the
                 // recovery prompt names if the start is then killed (recovery.h).
