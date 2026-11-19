@@ -169,11 +169,9 @@ struct FirstSample {
     double privateMb = 0, textureMb = 0;
 } sFirst;
 
-// The session line: the series' first sample against this one, so growth is readable. Written at a
-// normal quit (atSeconds < 0) and at every sampling interval while the game runs, from the sampler
-// thread that took the sample (issue #43: the host thread waits for none of this, and a snapshot can
-// therefore never hold it behind a report): a crash skips the quit path, and a playtest that ended
-// in SIGSEGV had no [mem] session line at all. Both callers hold sSeriesMutex.
+// The session line: the series' first sample against this one. Written at a normal quit and at every
+// sampling interval, from the sampler thread that took the sample (issue #43: the host thread waits
+// for none of this). Both callers hold sSeriesMutex.
 void writeSessionLine(double atSeconds, const Proc& p, const AuroraMemStats& a) {
     constexpr double kMb = 1024.0 * 1024.0;
     const SessionAt marker(atSeconds);

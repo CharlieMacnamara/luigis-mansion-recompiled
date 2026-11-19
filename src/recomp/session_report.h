@@ -1,21 +1,19 @@
 #pragma once
-// Session totals in the log (docs/RENDERING.md, "Memory use over time", Measuring). The four lines a
-// normal quit writes (src/recomp/main.cpp: [pacing], [precache], [texpack], [mem]) are also written
-// while the game runs, once a minute ([mem]: at every LM_MEM_LOG interval, from its sampler thread).
-// A quit-time line alone is lost to a crash (a 37 minute playtest ended in SIGSEGV with none of them
-// in the log) and the program ends with _Exit, so nothing runs afterwards; with the snapshot the last
-// minute before any crash is already in the log.
+// Session totals in the log (docs/RENDERING.md, Measuring). The lines a normal quit writes
+// (src/recomp/main.cpp) are also written once a minute while the game runs, because a crash skips
+// the quit path and the program ends with _Exit: a 37 minute playtest died in SIGSEGV with none of
+// them in the log. [mem] is the exception; it repeats on its own LM_MEM_LOG interval, from the
+// sampler thread issue #43 keeps off the frame path.
 //
-// A snapshot keeps the function's text and adds " @<seconds>" after "session", so it reads
-// "[pacing] session @600s: ..." and a grep for "session @" finds the snapshots while the quit line
-// stays as it was. One format string per line then serves both call sites.
+// A snapshot keeps the line's text and adds " @<seconds>" after "session" ("[pacing] session @600s:"),
+// so a grep for "session @" finds the snapshots and the quit form is unchanged.
 
 #include <cstdio>
 
 namespace recomp {
 
-// The text between "session" and ":": " @600s" while the game runs (atSeconds = seconds since the
-// run started), "" at a normal quit (atSeconds < 0).
+// The text between "session" and ":": " @600s" while the game runs (atSeconds = seconds of play,
+// not since launch: the cold shader hold runs no frames), "" at a normal quit (atSeconds < 0).
 struct SessionAt {
     explicit SessionAt(double atSeconds = -1) {
         if (atSeconds >= 0) std::snprintf(buf, sizeof(buf), " @%.0fs", atSeconds);

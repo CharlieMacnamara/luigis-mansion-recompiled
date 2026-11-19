@@ -111,7 +111,7 @@ u32 luigi() {
     const u32 mgr = rd32(mgrHolder + 8);
     if (mgr < 0x80000000u || mgr >= 0x81800000u) return 0;
     const u32 idx = rd32(mgr + 0xE08);  // character 0's slot
-    if (idx >= 0x400) return 0;
+    if (idx >= 128) return 0;           // lbl_803D48A0 is 0x200 bytes
     const u32 obj = rd32(kCharacterTable + 4 * idx);
     return obj >= 0x80000000u && obj < 0x81800000u ? obj : 0;
 }

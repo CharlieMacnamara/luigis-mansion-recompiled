@@ -91,10 +91,11 @@ u32 msgBuf(Ctx& c) {
     return sMsgBuf;
 }
 
-// Character 0's live actor: the slot table lbl_803D48A0 (0x200 bytes, so 128 entries; count
-// lbl_804D8750) and the EnManager holder r13+0xD00, whose +0xE08 is character 0's slot index.
-// Read host-side because the guest accessor fn_800E9750 runs __dynamic_cast on the slot, which
-// faults on the 0xFFFFFFFF a room load leaves there (masked to g_mem + 0x4000000).
+// Character 0's live actor. sMissionMode (r13+0xD00) +8 is the EnManager, whose +0xE08 is
+// character 0's AppearPointSlot._0, an index into lbl_803D48A0 (0x200 bytes, so 128 entries).
+// Read here rather than through fn_800E9750 because that accessor runs __dynamic_cast on the slot,
+// and the 0xFFFFFFFF a room load leaves there faults at the end of the masked guest window.
+// The count is the port's own bound, not the accessor's; 0 means no opinion.
 #define kEnManagerPtr VA(0x804D8C60)
 #define kCharacterTable VA(0x803D48A0)
 #define kCharacterCount VA(0x804D8750)

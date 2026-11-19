@@ -853,12 +853,9 @@ void dipReport() {
     dipReset();
 }
 
-// Once a minute, on the host thread: the session totals a normal quit writes (main.cpp), so the last
-// minute before a crash is in the log too. A crash skips the quit path and _Exit leaves no hook
-// afterwards, which is how a 37 minute playtest ended in SIGSEGV with none of the four lines.
-// A fixed interval of its own, not LM_MEM_LOG's, so turning the [mem] series off keeps the snapshot.
-// The fourth, [mem] session, is written by the sampler thread at every LM_MEM_LOG interval
-// (mem_report.cpp, issue #43): its sample and its lock never reach this thread.
+// Once a minute on the host thread (recomp/session_report.h), on its own interval rather than
+// LM_MEM_LOG's so the snapshot survives the [mem] series being off. [mem] is not called here: its
+// sample and lock stay on the sampler thread (issue #43).
 void sessionReport() {
     static const Clock::time_point sStart = Clock::now();
     static Clock::time_point sLast = sStart;
