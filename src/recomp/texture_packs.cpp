@@ -36,6 +36,7 @@
 #include "recomp/frame.h"
 #include "recomp/hle.h"
 #include "recomp/menu.h"
+#include "recomp/session_report.h"
 
 #include <dolphin/gx.h>  // GXTexObj for aurora/texture.hpp
 #include <aurora/texture.hpp>
@@ -479,22 +480,25 @@ static void publishReport(double seconds, const aurora::texture::TexturePublishS
     sIntervalPeak = {};
 }
 
-void report() {
+void report(double atSeconds) {
+    const SessionAt marker(atSeconds);
     const auto s = pollPublish();  // the frames since the last hostFrame
     if (s.completed == 0 && s.evictions == 0 && s.deferredFrames == 0 && s.queued == 0 && s.inFlightBytes == 0) {
         return;  // no pack was used
     }
     constexpr double kMb = 1024.0 * 1024.0;
     if (s.completed != 0) {
-        log("[texpack] session: %llu published, %llu evicted, %llu deferred frames, worst frame %.1f MB in %.1f ms",
-            (unsigned long long)s.completed, (unsigned long long)s.evictions, (unsigned long long)s.deferredFrames,
-            double(sSessionPeak.bytes) / kMb, double(sSessionPeak.micros) / 1000.0);
+        log("[texpack] session%s: %llu published, %llu evicted, %llu deferred frames, worst frame %.1f MB in %.1f ms",
+            marker.c_str(), (unsigned long long)s.completed, (unsigned long long)s.evictions,
+            (unsigned long long)s.deferredFrames, double(sSessionPeak.bytes) / kMb, double(sSessionPeak.micros) / 1000.0);
     } else {
-        log("[texpack] session: %llu evicted, %llu deferred frames, nothing published",
+        log("[texpack] session%s: %llu evicted, %llu deferred frames, nothing published", marker.c_str(),
             (unsigned long long)s.evictions, (unsigned long long)s.deferredFrames);
     }
     // Nothing flushes the rest of a part-written publish at exit, so this line is the only sign of one.
-    if (s.queued || s.inFlightBytes) {
+    // A snapshot mid-session does not end the session: the queue it would show is in the interval
+    // line above it (LM_TEXPACK_LOG) and in the next snapshot, so the wording stays for the quit only.
+    if (atSeconds < 0 && (s.queued || s.inFlightBytes)) {
         log("[texpack] session ended with %llu queued and %.1f MB unwritten", (unsigned long long)s.queued,
             double(s.inFlightBytes) / kMb);
     }

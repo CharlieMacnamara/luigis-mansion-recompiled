@@ -19,6 +19,10 @@ void report();
 void trackInit();  // after aurora_initialize (the graphics driver and Dawn are loaded)
 void trackReport();
 // At a normal quit: the series' first and the session's last sample on one line, so growth is readable.
+// The same line is written at every sampling interval while the game runs, by the sampler thread that
+// took the sample (writeReport): a crash skips this call, and the last interval is still in the log.
+// It is not called once a minute from the host thread like the other three (recomp/session_report.h):
+// the sample and sSeriesMutex are what issue #43 keeps off the frame path.
 void finalReport();
 
 }  // namespace recomp::mem

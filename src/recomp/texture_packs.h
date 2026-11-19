@@ -11,6 +11,8 @@ void shutdown();                // before aurora_shutdown: stops the loader thre
 void hostFrame();               // host thread, every frame: test aids (LM_TEXPACK_AT), periodic log
 bool drawMenu();                // the Texture packs sub-tab; true when a saved setting changed
 void memReport();               // one "[mem] texture packs: ..." line (mem_report.cpp)
-void report();                  // at a normal quit: the session's publishing totals
+// The session's publishing totals: at a normal quit (atSeconds < 0) and once a minute while the game
+// runs (atSeconds = seconds since the run started, recomp/session_report.h)
+void report(double atSeconds = -1);
 
 }  // namespace recomp::texpacks

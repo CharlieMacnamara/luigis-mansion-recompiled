@@ -2,6 +2,7 @@
 
 #include "recomp/frame.h"
 #include "recomp/hle.h"
+#include "recomp/session_report.h"
 #include "recomp/texture_packs.h"
 
 #include <aurora/mem_stats.h>
@@ -168,6 +169,20 @@ struct FirstSample {
     double privateMb = 0, textureMb = 0;
 } sFirst;
 
+// The session line: the series' first sample against this one, so growth is readable. Written at a
+// normal quit (atSeconds < 0) and at every sampling interval while the game runs, from the sampler
+// thread that took the sample (issue #43: the host thread waits for none of this, and a snapshot can
+// therefore never hold it behind a report): a crash skips the quit path, and a playtest that ended
+// in SIGSEGV had no [mem] session line at all. Both callers hold sSeriesMutex.
+void writeSessionLine(double atSeconds, const Proc& p, const AuroraMemStats& a) {
+    constexpr double kMb = 1024.0 * 1024.0;
+    const SessionAt marker(atSeconds);
+    log("[mem] session%s: private %.0f MB first, %.0f MB last (working set peak %.0f MB); aurora textures %.0f MB "
+        "first, %.0f MB last; %llu pipelines, %llu texture objects",
+        marker.c_str(), sFirst.privateMb, p.privateMb, p.peakMb, sFirst.textureMb, a.textureBytes / kMb,
+        (unsigned long long)a.pipelines, (unsigned long long)a.texObjects);
+}
+
 void writeReport(double t) {
     std::lock_guard lk(sSeriesMutex);
     const auto t0 = Clock::now();
@@ -196,6 +211,7 @@ void writeReport(double t) {
     log("[mem] port: texture objects %u (%u free), TLUT objects %u (%u free)", tex, texFree, tlut, tlutFree);
     texpacks::memReport();
     trackReport();
+    writeSessionLine(t, p, a);
     // Issue #43: what the report cost (on its own thread; the game does not wait for it).
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     if (ms > 20.0) log("[mem] report took %.0f ms (sampler thread)", ms);
@@ -252,11 +268,7 @@ void finalReport() {
     const Proc p = sample();
     AuroraMemStats a{};
     aurora_mem_stats(&a);
-    constexpr double kMb = 1024.0 * 1024.0;
-    log("[mem] session: private %.0f MB first, %.0f MB last (working set peak %.0f MB); aurora textures %.0f MB "
-        "first, %.0f MB last; %llu pipelines, %llu texture objects",
-        sFirst.privateMb, p.privateMb, p.peakMb, sFirst.textureMb, a.textureBytes / kMb, (unsigned long long)a.pipelines,
-        (unsigned long long)a.texObjects);
+    writeSessionLine(-1, p, a);  // the quit line: no "@<s>" marker
 }
 
 }  // namespace recomp::mem

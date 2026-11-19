@@ -13,8 +13,10 @@ namespace recomp::precache {
 void configure();  // before aurora_initialize: worker thread count (LM_PIPELINE_THREADS)
 void init();       // after aurora_initialize, before the first frame: logging, precache list, GX accuracy flags
 void frame();      // host thread, once per frame (inside the ImGui frame): stats log, "compiling" indicator
-// At a normal quit: pipelines built on demand and the stalls they caused (what the shipped list misses)
-void report();
+// At a normal quit (atSeconds < 0) and once a minute while the game runs (atSeconds = seconds since
+// the run started, recomp/session_report.h): pipelines built on demand and the stalls they caused
+// (what the shipped list misses)
+void report(double atSeconds = -1);
 
 struct Progress {
     uint32_t done = 0, total = 0;  // background precache

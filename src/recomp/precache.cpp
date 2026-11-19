@@ -5,6 +5,7 @@
 #include "recomp/enhanced_lighting.h"
 #include "recomp/gx_bridge.h"
 #include "recomp/hle.h"
+#include "recomp/session_report.h"
 #include "recomp/ui_scale.h"
 
 #include <SDL3/SDL_video.h>
@@ -464,12 +465,13 @@ void frame() {
     }
 }
 
-void report() {
+void report(double atSeconds) {
+    const SessionAt marker(atSeconds);
     AuroraPipelineStats s{};
     aurora_pipeline_cache_get_stats(&s);
     if (s.demandCreated == 0 && s.stalledDraws == 0 && s.droppedDraws == 0) return;  // nothing was missing
-    log("[precache] session: %u on demand, %u stalled draws (%u dropped), worst stall %.1f ms", s.demandCreated,
-        s.stalledDraws, s.droppedDraws, s.maxStallNs / 1e6);
+    log("[precache] session%s: %u on demand, %u stalled draws (%u dropped), worst stall %.1f ms", marker.c_str(),
+        s.demandCreated, s.stalledDraws, s.droppedDraws, s.maxStallNs / 1e6);
 }
 
 }  // namespace recomp::precache

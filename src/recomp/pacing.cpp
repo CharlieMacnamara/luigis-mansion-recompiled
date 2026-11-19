@@ -1,5 +1,7 @@
 #include "recomp/pacing.h"
 #include "recomp/mem_report.h"
+#include "recomp/precache.h"
+#include "recomp/texture_packs.h"
 
 #include "port/crash_handler.h"
 #include "port/settings.h"
@@ -7,6 +9,7 @@
 #include "recomp/frame.h"
 #include "recomp/hle.h"
 #include "recomp/interp.h"
+#include "recomp/session_report.h"
 
 #include <aurora/aurora.h>
 #include <aurora/present_timing.h>
@@ -849,6 +852,24 @@ void dipReport() {
         worstHost, gpu);
     dipReset();
 }
+
+// Once a minute, on the host thread: the session totals a normal quit writes (main.cpp), so the last
+// minute before a crash is in the log too. A crash skips the quit path and _Exit leaves no hook
+// afterwards, which is how a 37 minute playtest ended in SIGSEGV with none of the four lines.
+// A fixed interval of its own, not LM_MEM_LOG's, so turning the [mem] series off keeps the snapshot.
+// The fourth, [mem] session, is written by the sampler thread at every LM_MEM_LOG interval
+// (mem_report.cpp, issue #43): its sample and its lock never reach this thread.
+void sessionReport() {
+    static const Clock::time_point sStart = Clock::now();
+    static Clock::time_point sLast = sStart;
+    const auto now = Clock::now();
+    if (now - sLast < std::chrono::seconds(60)) return;
+    sLast = now;
+    const double at = secs(now - sStart);
+    report(at);
+    precache::report(at);
+    texpacks::report(at);
+}
 }  // namespace
 
 void beforeFrame() {
@@ -862,6 +883,7 @@ void beforeFrame() {
     dipReport();
     perfReport();
     mem::report();
+    sessionReport();
     vblankFollowWindow();
     const auto now = Clock::now();
     const Clock::time_point prevFrameTime = sFrameTime;
@@ -1116,7 +1138,8 @@ float presentedFps() {
     return float(double(sStarts.size() - 1) / secs(sStarts.back() - sStarts.front()));
 }
 
-void report() {
+void report(double atSeconds) {
+    const SessionAt marker(atSeconds);
     const Governor& g = sGov;
     char host[64] = "";
     if (sHostFrames != 0) {
@@ -1132,10 +1155,10 @@ void report() {
                       at(1.0));
     }
     if (g.worstIv > 0) {
-        log("[pacing] session: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps%s", g.slowdowns, g.hitches,
-            g.worstIv * 1e3, 1.0 / g.worstIv, host);
+        log("[pacing] session%s: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps%s", marker.c_str(),
+            g.slowdowns, g.hitches, g.worstIv * 1e3, 1.0 / g.worstIv, host);
     } else if (g.slowdowns != 0 || g.hitches != 0 || sHostFrames != 0) {
-        log("[pacing] session: %u slowdowns, %u hitches%s", g.slowdowns, g.hitches, host);
+        log("[pacing] session%s: %u slowdowns, %u hitches%s", marker.c_str(), g.slowdowns, g.hitches, host);
     }
 }
 

@@ -3286,14 +3286,15 @@ compiled (the biggest, a few GB after a cold start).
 
 ### Measuring
 
-- **Session lines at a normal quit** (`src/recomp/main.cpp`, before any teardown, since the program
+- **Session lines, once a minute and at a normal quit** (`src/recomp/main.cpp`, before any teardown, since the program
   ends with `_Exit`): `[pacing] session` (slowdowns, hitches, worst interval the governor judged, host ms per frame as
   median/p95/max — the one stage measurable without present timing),
   `[precache] session` (pipelines built on demand, stalled and dropped draws, worst stall),
   `[texpack] session` (published, evicted, deferred frames, worst publish frame, plus
   `session ended with ... unwritten` when a publish was part-written at quit) and `[mem] session`
   (private memory and Aurora textures first vs last). The per-interval lines carry no totals; these
-  are what a playtest log is read for.
+  are what a playtest log is read for. While playing they repeat every 60 s with the marker
+  `session @<seconds>`, so a crash still leaves the last minute's totals in the log.
 - **`[mem]` lines** in the log (last_run.log) every 60 s (`LM_MEM_LOG=<s>`, 0 = off;
   `src/recomp/mem_report.cpp`, written by its own low-priority thread since issue #43, see
   "The once-a-minute freeze" below): the process's private bytes, working set and peak, the bytes
