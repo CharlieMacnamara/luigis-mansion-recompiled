@@ -91,8 +91,24 @@ u32 msgBuf(Ctx& c) {
     return sMsgBuf;
 }
 
-u32 luigi(Ctx& c) {
-    const u32 p = gu::call(c, GU_SYM("fn_800E9750__Q24Koga9EnManagerFl"), {0});
+// Character 0's live actor: the slot table lbl_803D48A0 (0x200 bytes, so 128 entries; count
+// lbl_804D8750) and the EnManager holder r13+0xD00, whose +0xE08 is character 0's slot index.
+// Read host-side because the guest accessor fn_800E9750 runs __dynamic_cast on the slot, which
+// faults on the 0xFFFFFFFF a room load leaves there (masked to g_mem + 0x4000000).
+#define kEnManagerPtr VA(0x804D8C60)
+#define kCharacterTable VA(0x803D48A0)
+#define kCharacterCount VA(0x804D8750)
+constexpr u32 kCharacterSlot = 0xE08, kMaxSlots = 128;
+
+u32 luigi() {
+    const u32 holder = rd32(kEnManagerPtr);
+    if (!gptr(holder)) return 0;
+    const u32 mgr = rd32(holder + 8);
+    if (!gptr(mgr)) return 0;
+    const u32 idx = rd32(mgr + kCharacterSlot);
+    const u32 count = rd32(kCharacterCount);
+    if (idx >= kMaxSlots || (count && count <= kMaxSlots && idx >= count)) return 0;
+    const u32 p = rd32(kCharacterTable + 4 * idx);
     return gu::inMem1(p) && rd32(p + 0x3C) == 0 ? p : 0;  // type 0 = Luigi
 }
 
@@ -363,7 +379,7 @@ void statesFrame(Ctx& c) {
         else log("[states] fear table value %08X unexpected, left alone", rd32(f));
     }
     if (!dev::inGameScene()) return;  // Luigi exists only in the game scene
-    const u32 l = luigi(c);
+    const u32 l = luigi();
     if (!l || !gu::inMem1(rd32(l + kCtrl))) return;
     testAids(c, l);
     poisonFrame(c, l);
