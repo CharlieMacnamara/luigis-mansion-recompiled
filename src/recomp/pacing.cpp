@@ -1067,6 +1067,16 @@ void beforeEnd() {
     while (sLeads.size() > 60) sLeads.pop_front();
 }
 
+// Host cost per frame (begin to end of aurora_end_frame), the one stage measurable without present
+// timing. A 1 ms histogram keeps the quit line O(1) per frame; 200 ms and over share a bin.
+u32 sHostHist[201];
+u64 sHostFrames = 0;
+
+void recordHost(double ms) {
+    sHostFrames++;
+    sHostHist[std::min<size_t>(size_t(ms), 200)]++;
+}
+
 void afterFrame() {
     if (!sPacing && !sLog && !keepWarmOn()) return;
     FrameRec r = sCur;
@@ -1077,7 +1087,9 @@ void afterFrame() {
     if (sPacing && !sStarts.empty()) r.begun = sStarts.back();
     if (!sPacing) r.begun = r.started;
     // (LM_DIP_LOG: the frame's host time, the only per-frame cost left when present timing is off.)
-    if (sDipOn && sPacing) sDip.host.push_back(float(secs(r.ended - r.begun) * 1e3));
+    const double hostMs = secs(r.ended - r.begun) * 1e3;
+    if (sDipOn && sPacing) sDip.host.push_back(float(hostMs));
+    if (sPacing) recordHost(hostMs);
     if (sLog) {
         const interp::PresentInfo pi = interp::lastPresent();
         r.tape = pi.bSeq;
@@ -1106,11 +1118,24 @@ float presentedFps() {
 
 void report() {
     const Governor& g = sGov;
+    char host[64] = "";
+    if (sHostFrames != 0) {
+        const auto at = [](double p) {
+            u64 seen = 0;
+            for (u32 ms = 0; ms <= 200; ms++) {
+                seen += sHostHist[ms];
+                if (double(seen) >= p * double(sHostFrames)) return double(ms);
+            }
+            return 200.0;
+        };
+        std::snprintf(host, sizeof(host), ", host %.1f/%.1f/%.1f ms per frame median/p95/max", at(0.50), at(0.95),
+                      at(1.0));
+    }
     if (g.worstIv > 0) {
-        log("[pacing] session: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps", g.slowdowns, g.hitches,
-            g.worstIv * 1e3, 1.0 / g.worstIv);
-    } else if (g.slowdowns != 0 || g.hitches != 0) {
-        log("[pacing] session: %u slowdowns, %u hitches", g.slowdowns, g.hitches);
+        log("[pacing] session: %u slowdowns, %u hitches, worst interval %.1f ms at %.1f fps%s", g.slowdowns, g.hitches,
+            g.worstIv * 1e3, 1.0 / g.worstIv, host);
+    } else if (g.slowdowns != 0 || g.hitches != 0 || sHostFrames != 0) {
+        log("[pacing] session: %u slowdowns, %u hitches%s", g.slowdowns, g.hitches, host);
     }
 }
 

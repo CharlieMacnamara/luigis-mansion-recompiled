@@ -246,6 +246,16 @@ int main(int argc, char* argv[]) {
             std::printf("[video] Gamescope: VSync on (FIFO presentation; the VSync setting is ignored under Gamescope)\n");
         }
     }
+    // The video settings that decide the pace, on one line: a log read days later says which
+    // configuration produced its numbers.
+    {
+        const auto& v = port::settings().video;
+        std::printf("[video] settings: target %d fps, uncapped %s, VSync %s, resolution %s, enhanced lighting %s\n",
+                    v.targetFps, v.unlimitedFps ? "on" : "off", config.vsync ? "on" : "off",
+                    v.resolutionScale > 0 ? "fixed scale" : "match window",
+                    port::settings().enhancedLighting.enabled ? "on" : "off");
+        std::fflush(stdout);
+    }
     // LM_BACKEND=d3d12|d3d11|vulkan (testing): graphics backend instead of Aurora's choice.
     if (const char* b = std::getenv("LM_BACKEND")) {
         const std::string s = b;

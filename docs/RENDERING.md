@@ -3287,7 +3287,8 @@ compiled (the biggest, a few GB after a cold start).
 ### Measuring
 
 - **Session lines at a normal quit** (`src/recomp/main.cpp`, before any teardown, since the program
-  ends with `_Exit`): `[pacing] session` (slowdowns, hitches, worst interval the governor judged),
+  ends with `_Exit`): `[pacing] session` (slowdowns, hitches, worst interval the governor judged, host ms per frame as
+  median/p95/max — the one stage measurable without present timing),
   `[precache] session` (pipelines built on demand, stalled and dropped draws, worst stall),
   `[texpack] session` (published, evicted, deferred frames, worst publish frame, plus
   `session ended with ... unwritten` when a publish was part-written at quit) and `[mem] session`
