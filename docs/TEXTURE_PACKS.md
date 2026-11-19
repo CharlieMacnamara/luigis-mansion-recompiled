@@ -56,7 +56,8 @@ GLMP01 too when it is put in a `GLM` folder or has no ID folder; text/logo textu
 
 ### Memory
 
-"Texture memory for packs" (512 MB .. 8 GB, default 2 GB) bounds the GPU memory replacement
+"Texture memory for packs" (512 MB .. 8 GB, default from the machine's RAM: 512 MB up to 8 GB,
+1 GB up to 12 GB, 2 GB above that, 1 GB if it cannot be read) bounds the GPU memory replacement
 textures may hold; past it the least recently drawn ones are released and stream in again when
 they are next drawn (a short pop-in of the original). Every registered DDS keeps a small
 thumbnail (mip tail up to 64x64) in memory for instant pop-in; PNGs have none. The `[mem]` lines

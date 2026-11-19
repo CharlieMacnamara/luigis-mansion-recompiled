@@ -4,6 +4,7 @@
 #include "recomp/world_lights.h"
 
 #include "port/settings.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/interp.h"
 #include "recomp/runtime.h"
@@ -81,7 +82,7 @@ void hueToRgb(float h, float out[3]) {
 void addTestLights() {
     if (sTest.count <= 0) return;
     const u32 actor = rd32(VA(0x803D48A0));
-    if (actor < 0x80000000u || actor >= 0x81800000u) return;
+    if (!gu::inMem1(actor)) return;
     const float luigi[3] = {rdf32(actor + 0x44), rdf32(actor + 0x48), rdf32(actor + 0x4C)};
     static u32 sFrame = 0;
     const float t = float(sFrame++) / 30.0f;
@@ -657,23 +658,25 @@ bool worldToView(const float world[3], float view[3]) {
     return true;
 }
 
-namespace {
-// Room table lbl_804D8170: 0x30 per room, int min xyz at +0x8, max xyz at +0x14.
-bool roomBounds(int room, float lo[3], float hi[3]) {
+u32 roomEntry(int room) {
     const u32 rooms = rd32(VA(0x804D8170));
-    if (room < 0 || room >= 80 || rooms < 0x80000000u || rooms >= 0x81800000u) return false;
-    const u32 b = rooms + u32(room) * 0x30;
+    if (room < 0 || u32(room) >= kRoomCount || !gu::inMem1(rooms)) return 0;
+    return rooms + u32(room) * kRoomStride;
+}
+
+bool roomBounds(int room, float lo[3], float hi[3]) {
+    const u32 b = roomEntry(room);
+    if (!b) return false;
     for (int k = 0; k < 3; k++) {
-        lo[k] = float(s32(rd32(b + 8 + 4 * k)));
-        hi[k] = float(s32(rd32(b + 0x14 + 4 * k)));
+        lo[k] = float(s32(rd32(b + kRoomMin + 4 * k)));
+        hi[k] = float(s32(rd32(b + kRoomMax + 4 * k)));
         if (!(hi[k] > lo[k]) || hi[k] - lo[k] > 20000.0f) return false;
     }
     return true;
 }
-}  // namespace
 
 int roomAt(const float p[3]) {
-    for (int r = 0; r < 80; r++) {
+    for (int r = 0; r < int(kRoomCount); r++) {
         float lo[3], hi[3];
         if (!roomBounds(r, lo, hi)) continue;
         bool in = true;
@@ -697,9 +700,10 @@ void limitToRoom(aurora::gfx::ExtraLight& l, int room, const float world[3]) {
             const float c = (lo[k] + hi[k]) * 0.5f, h = (hi[k] - lo[k]) * 0.25f;
             lo[k] = c - h, hi[k] = c + h;
         }
-    // The GX view matrix (lbl_803A3820 +0x18C, +0x198 on PAL): the light positions' view space.
+    // The light positions are in the game camera's view space (guest_util.h: lbl_803A3820+0x18C).
     float m[12];
-    for (int i = 0; i < 12; i++) m[i] = rdf32(VA(0x803A3820) + VOFF(0x18C, 0x198) + 4 * i);
+    const u32 viewSrc = gu::viewMatrix();
+    for (int i = 0; i < 12; i++) m[i] = rdf32(viewSrc + 4 * i);
     // The room's floor and ceiling are its box's y bounds; a little slack above and below so the
     // floor and ceiling surfaces themselves are inside.
     lo[1] -= 20.0f, hi[1] += 20.0f;

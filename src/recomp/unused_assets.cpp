@@ -2,6 +2,7 @@
 // Data-table patches in guest memory plus resource redirects through the game's own archive
 // lookup; no game code is rewritten. Findings and addresses: docs/UNUSED_CONTENT.md.
 #include "port/settings.h"
+#include "recomp/env.h"
 #include "recomp/hle.h"
 #include "recomp/unused2.h"
 #include "recomp/world_lights.h"
@@ -19,11 +20,6 @@
 
 namespace recomp {
 namespace {
-
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && *v != '0';
-}
 
 const port::EnhancementSettings& opt() { return port::settings().enhancements; }
 

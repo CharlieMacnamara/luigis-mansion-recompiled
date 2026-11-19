@@ -491,7 +491,7 @@ void listDisc(const std::string& dir, int depth) {
 // each, archive path first). Archives also used by non-ghost types (Luigi's) are left out.
 void findGhostArchives() {
     if (!sGhostArchives.empty()) return;
-    const u32 types = VA(0x8033B590), models = VA(0x8034E46C);
+    const u32 types = gu::typeTable(), models = VA(0x8034E46C);
     if (!types || !models) return;
     std::vector<std::string> names;
     for (u32 i = 0; i < 400; i++) {
@@ -501,11 +501,11 @@ void findGhostArchives() {
     }
     std::set<std::string> ghost, other;
     for (u32 i = 0; i < 400; i++) {
-        const u32 e = types + i * 0x1C, name = rd32(e + 0x18);
+        const u32 e = types + i * gu::kTypeStride, name = rd32(e + gu::kTypeName);
         if (!gu::inMem1(name)) break;
-        const u32 model = rd32(e);
+        const u32 model = rd32(e + gu::kTypeModel);
         if (model >= names.size()) continue;
-        ((rd32(e + 8) >> 16) & 8 ? ghost : other).insert(names[model]);
+        ((rd16(e + gu::kTypeFlags) & 8) ? ghost : other).insert(names[model]);
     }
     for (const auto& g : ghost)
         if (!other.count(g)) sGhostArchives.insert(g);
@@ -1374,9 +1374,9 @@ void drawAll(Ctx& c, bool ghostLayerOnly) {
     gu::call(c, GU_SYM("GXSetZMode"), {1, 3, 1});
     gx::setUntextured(!sTextures);
     // The S3D lights (fn_80057CFC / fn_80057E40, also the ghost glow lights of fn_800581E8)
-    // are placed relative to the game camera's view matrix (lbl_803A3820+0x18C): give them the
+    // are placed relative to the game camera's view matrix (guest_util.h): give them the
     // viewer's camera, or ghosts are lit from wherever the game's camera happens to be.
-    const u32 gameView = VA(0x803A3820) + 0x18C;
+    const u32 gameView = gu::viewMatrix();
     u8 savedView[0x30];
     std::memcpy(savedView, hostp(gameView), 0x30);
     std::memcpy(hostp(gameView), hostp(kScratch + 0x140), 0x30);

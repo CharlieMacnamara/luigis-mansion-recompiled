@@ -3,6 +3,7 @@
 
 #include "port/install.h"
 #include "recomp/enhanced_lighting.h"
+#include "recomp/env.h"
 #include "recomp/gx_bridge.h"
 #include "recomp/hle.h"
 #include "recomp/session_report.h"
@@ -62,7 +63,7 @@ void configure() {
 void init() {
     // LM_PIPELINE_LOG=1: every pipeline creation (precache/demand, time), every draw that had to
     // wait for its pipeline, and a summary line every 5 s with the worst frame time.
-    sLog = std::getenv("LM_PIPELINE_LOG") != nullptr;
+    sLog = envFlag("LM_PIPELINE_LOG");
     aurora_pipeline_cache_set_log(sLog);
     // LM_PIPELINE_WAIT=0 (testing): skip draws whose pipeline is not ready, as Aurora did before
     // patch 0013 (reproduces the first-run flicker).

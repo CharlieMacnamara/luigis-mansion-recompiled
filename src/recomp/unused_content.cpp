@@ -3,6 +3,7 @@
 // of the game's own code paths it takes. Findings and addresses: docs/UNUSED_CONTENT.md.
 #include "recomp/enhanced_lighting.h"
 #include "port/settings.h"
+#include "recomp/env.h"
 #include "recomp/hle.h"
 #include "recomp/interp.h"
 #include "recomp/runtime.h"
@@ -21,11 +22,6 @@ void testStateFrame(Ctx& c);     // test_state.cpp: LM_TEST_STATE presets
 void unusedModelsFrame();        // unused_models.cpp: green Toad
 
 namespace {
-
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && *v != '0';
-}
 
 // Game Boy Horror HUD screen mode (lbl_804D846C). Retail only ever sets 4 (normal) and 3
 // (E. Gadd's call, fn_8003EA78/fn_8003EA84). Mode 2 is the leftover live camera: the HUD

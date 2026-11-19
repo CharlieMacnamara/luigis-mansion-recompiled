@@ -9,6 +9,7 @@
 #include "recomp/efb_copy.h"
 
 #include "port/settings.h"
+#include "recomp/env.h"
 #include "recomp/hle.h"
 #include "recomp/interp.h"
 
@@ -23,11 +24,6 @@
 
 namespace recomp::efbcopy {
 namespace {
-
-int envInt(const char* name, int def) {
-    const char* v = std::getenv(name);
-    return v && *v ? std::atoi(v) : def;
-}
 
 const int sEnvEnabled = envInt("LM_EFB_RAM", -1);
 const bool sLog = std::getenv("LM_COPY_LOG") != nullptr;

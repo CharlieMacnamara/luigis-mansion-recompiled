@@ -26,6 +26,8 @@
 // internal resolution (Aurora's copy texture) instead of the console's 640x480 bytes.
 #include "port/settings.h"
 #include "recomp/enhanced_lighting.h"
+#include "recomp/env.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/interp.h"
 #include "recomp/runtime.h"
@@ -122,15 +124,15 @@ bool fitFrustum(u32 cam, float lightAspect, float viewAspect, Fit& fit) {
         for (int i = 0; i < 8; i++) pts[8 + 4 * k + i] = corners[i];
     }
     // Only what can receive a shadow in Luigi's room matters: the view samples are clamped to the
-    // current room's bounds (room table lbl_804D8170, 0x30 per room: min xyz +0x8, max xyz +0x14,
-    // ints), which keeps the widened frustum (and so the shadow map's texel size) as small as
-    // possible. Rooms seen through doorways keep the game's own coverage.
-    const u32 rooms = rd32(VA(0x804D8170));
+    // current room's bounds (the room table, enhanced_lighting.h), which keeps the widened
+    // frustum (and so the shadow map's texel size) as small as possible. Rooms seen through
+    // doorways keep the game's own coverage.
     const u32 roomNo = rd32(VA(0x803A3CA0) + 0xC) >> 24;
-    if ((rooms >> 28) == 8 && roomNo < 0x80) {
-        const u32 b = rooms + roomNo * 0x30;
-        const float lo[3] = {float(s32(rd32(b + 0x8))), float(s32(rd32(b + 0xC))), float(s32(rd32(b + 0x10)))};
-        const float hi[3] = {float(s32(rd32(b + 0x14))), float(s32(rd32(b + 0x18))), float(s32(rd32(b + 0x1C)))};
+    if (const u32 b = enh::roomEntry(int(roomNo))) {
+        const float lo[3] = {float(s32(rd32(b + enh::kRoomMin))), float(s32(rd32(b + enh::kRoomMin + 4))),
+                             float(s32(rd32(b + enh::kRoomMin + 8)))};
+        const float hi[3] = {float(s32(rd32(b + enh::kRoomMax))), float(s32(rd32(b + enh::kRoomMax + 4))),
+                             float(s32(rd32(b + enh::kRoomMax + 8)))};
         if (lo[0] < hi[0] && lo[1] < hi[1] && lo[2] < hi[2] && hi[0] - lo[0] < 20000.0f && hi[2] - lo[2] < 20000.0f) {
             constexpr float kMargin = 50.0f;
             for (size_t i = 8; i < std::size(pts); i++) {
@@ -192,8 +194,8 @@ bool sFlashlightLight = false;
 // Test aids: LM_NO_SHADOW=1 draws the frame without the game's shadows (strength 0, for isolating
 // them by difference), LM_ROOMS_LIT=1 makes rooms behave as lit, LM_SHADOW_LOG=<every> logs each
 // shadow setup (every 30 when set to 1).
-const bool sNoShadow = std::getenv("LM_NO_SHADOW") != nullptr;
-const bool sRoomsLit = std::getenv("LM_ROOMS_LIT") != nullptr;
+const bool sNoShadow = envFlag("LM_NO_SHADOW");
+const bool sRoomsLit = envFlag("LM_ROOMS_LIT");
 const bool sShadowLog = std::getenv("LM_SHADOW_LOG") != nullptr;
 const int sShadowLogEvery =
     [] { const char* e = std::getenv("LM_SHADOW_LOG"); return e ? std::max(1, std::atoi(e) == 1 ? 30 : 1) : 30; }();
@@ -314,9 +316,10 @@ HLE(fn_8005D984) {
     callOriginal(c, "fn_8005D984");
     if (active && shadowInterpMode() == 3) {
         // Frame interpolation: the light pass's camera and the receivers' K matrices of this frame.
+        const u32 viewSrc = gu::viewMatrix();
         float lv[12], kp[12], kr[12];
         for (int k = 0; k < 12; k++) {
-            lv[k] = rdf32(cam + VOFF(0x18C, 0x198) + 4 * k);
+            lv[k] = rdf32(viewSrc + 4 * k);
             kp[k] = rdf32(VA(0x803CFC0C) + 0xB0 + 4 * k);
             kr[k] = rdf32(VA(0x803CFC0C) + 0xE0 + 4 * k);
         }
@@ -366,6 +369,6 @@ HLE(fn_8005DD50) {
 }
 
 // Frame interpolation camera factoring (interp.h): the game camera's GX view matrix.
-u32 interp::viewMatrixSource() { return VA(0x803A3820) + VOFF(0x18C, 0x198); }
+u32 interp::viewMatrixSource() { return gu::viewMatrix(); }
 
 }  // namespace recomp

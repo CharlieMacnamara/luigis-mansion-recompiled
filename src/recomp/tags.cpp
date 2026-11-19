@@ -8,6 +8,7 @@
 // Each hook wraps the original (callOriginal) and changes nothing else. Addresses are USA; hooks are
 // tagged `us pal` in tools/recomp/hooks.txt where the European function was checked to take the same
 // arguments, and call-site ranges go through VA().
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/interp.h"
 #include "recomp/mirror_world.h"
@@ -29,13 +30,12 @@ u32 copyDispCount();  // hle_gx.cpp
 // LM_TRACK_LOG (interp.cpp, docs/INTERPOLATION.md "The hose nozzle"): Luigi (actor slot 0), his
 // Poltergust (+0x7A4) and nozzle (+0x7A8) actors' world places (+0x44).
 bool interp::detail::trackPoints(float out[9]) {
-    const auto inMem1 = [](u32 p) { return p >= 0x80000000u && p < 0x81800000u; };
     const u32 l = rd32(VA(0x803D48A0));
-    if (!inMem1(l)) return false;
+    if (!gu::inMem1(l)) return false;
     const u32 actors[3] = {l, rd32(l + 0x7A4), rd32(l + 0x7A8)};
     for (int k = 0; k < 3; k++)
         for (int c = 0; c < 3; c++)
-            out[3 * k + c] = inMem1(actors[k]) ? std::bit_cast<float>(rd32(actors[k] + 0x44 + 4 * c)) : std::nanf("");
+            out[3 * k + c] = gu::inMem1(actors[k]) ? std::bit_cast<float>(rd32(actors[k] + 0x44 + 4 * c)) : std::nanf("");
     return std::isfinite(out[0] + out[1] + out[2]);
 }
 
@@ -268,7 +268,7 @@ HLE(fn_800F3120) {
     // 0x803A39AC, a rigid view).
     float w[3];
     {
-        const u32 m = item + (loop1 ? 4 : 0x34), v = VA(0x803A3820) + 0x18C;
+        const u32 m = item + (loop1 ? 4 : 0x34), v = gu::viewMatrix();
         float d[3];
         for (int r = 0; r < 3; r++) d[r] = rdf32(m + 16 * r + 12) - rdf32(v + 16 * r + 12);
         for (int r = 0; r < 3; r++) w[r] = rdf32(v + r * 4) * d[0] + rdf32(v + 16 + r * 4) * d[1] + rdf32(v + 32 + r * 4) * d[2];
@@ -765,9 +765,9 @@ HLE(alloc__10JKRExpHeapFUli) {
     const u32 res = c.r[3];
     if (res != 0 && !heapLogAll()) return;
     u32 s = sp, chain[4] = {};
-    for (int i = 0; i < 4 && s >= 0x80000000u && s < 0x81800000u; i++) {
+    for (int i = 0; i < 4 && gu::inMem1(s); i++) {
         s = rd32(s);
-        if (s < 0x80000000u || s >= 0x81800000u) break;
+        if (!gu::inMem1(s)) break;
         chain[i] = rd32(s + 4);
     }
     const Ctx saved = c;

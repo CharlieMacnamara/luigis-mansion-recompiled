@@ -3,6 +3,7 @@
 
 #include "port/settings.h"
 #include "recomp/enhanced_lighting.h"
+#include "recomp/env.h"
 #include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/runtime.h"
@@ -24,11 +25,6 @@ namespace {
 
 const port::SillyWorldSettings& cfg() { return port::settings().sillyWorld; }
 
-int envInt(const char* name, int def = 0) {
-    const char* v = std::getenv(name);
-    return v && *v ? std::atoi(v) : def;
-}
-
 // Live character slots (ghost_lights.cpp): lbl_803D48A0, count lbl_804D8750; type table
 // lbl_8033B590 (0x1C per type: +0x08 u16 flags, flag 8 = ghost layer; +0x18 name).
 #define kActorSlots VA(0x803D48A0)
@@ -44,8 +40,8 @@ const char* typeName(u32 type) {
 bool isGhostType(u32 type) { return type < kTypeCount && (rd16(kTypeTable + type * 0x1C + 0x08) & 8); }
 
 // ---- research aids ---------------------------------------------------------------------------
-const int sSeLog = envInt("LM_SW_SE_LOG");
-const int sPhysLog = envInt("LM_SW_LOG");  // LM_SW_LOG=1: physics, confetti, per-second counters
+const int sSeLog = envInt("LM_SW_SE_LOG", 0);
+const int sPhysLog = envInt("LM_SW_LOG", 0);  // LM_SW_LOG=1: physics, confetti, per-second counters
 u32 sCntView = 0, sCntGhostView = 0, sCntScaled = 0, sCntTint = 0, sCntTintCalls = 0;
 
 // ---- moon gravity ----------------------------------------------------------------------------

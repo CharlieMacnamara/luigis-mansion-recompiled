@@ -20,6 +20,8 @@
 
 #include "port/install.h"
 #include "port/settings.h"
+#include "recomp/env.h"
+#include "recomp/guest_util.h"
 #include "recomp/gx_bridge.h"
 #include "recomp/hle.h"
 #include "recomp/menu.h"
@@ -62,10 +64,6 @@ constexpr u32 kStateAnyKey = 3, kStateWait = 4, kStateChoice = 7;
 constexpr u32 kStallFrames = 1800;
 constexpr u32 kModeSave = 5;
 
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && *v != '0';
-}
 const bool sLog = envFlag("LM_SKIP_LOG");
 const bool sTracePos = sLog && std::getenv("LM_SKIP_LOG")[0] == '2';  // also a snapshot every 30 frames
 const bool sForceOn = envFlag("LM_SKIP_CUTSCENES");
@@ -107,13 +105,13 @@ struct Status {
 
 u32 luigi() {
     const u32 mgrHolder = rd32(kEnManagerPtr);
-    if (mgrHolder < 0x80000000u || mgrHolder >= 0x81800000u) return 0;
+    if (!gu::inMem1(mgrHolder)) return 0;
     const u32 mgr = rd32(mgrHolder + 8);
-    if (mgr < 0x80000000u || mgr >= 0x81800000u) return 0;
+    if (!gu::inMem1(mgr)) return 0;
     const u32 idx = rd32(mgr + 0xE08);  // character 0's slot
     if (idx >= 128) return 0;           // lbl_803D48A0 is 0x200 bytes
     const u32 obj = rd32(kCharacterTable + 4 * idx);
-    return obj >= 0x80000000u && obj < 0x81800000u ? obj : 0;
+    return gu::inMem1(obj) ? obj : 0;
 }
 
 Status sample() {

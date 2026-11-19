@@ -86,15 +86,21 @@ struct Mtx {
 constexpr u32 kTexTag = 0x41555458;   // 'AUTX'
 constexpr u32 kTlutTag = 0x4155544C;  // 'AUTL'
 
+// Where a tag can be: MEM1 (24 MiB, ctx.h kMem1Size) and the 16 KiB locked cache just above it. From
+// 0x81810000 up is host-tool memory only (hleAlloc, unused2's extraAlloc, the model viewer's heap),
+// and objects created there are pinned in ObjTable::collect instead. The macOS fallback used to hand
+// the whole 64 MiB kHostMemSize window to the scan: 40 MB of it per collection, every time.
+constexpr u32 kObjectScanEnd = kMem1Size + 0x4000;
+
 //
 // Objects nothing refers to any more are reused (issue #34): J3D's loadTexNo initializes a
 // GXTexObj on the stack for every material texture it loads, the stack is overwritten before the
 // next call, and every call took a new entry (~30 per game frame, 64 + 4 bytes each: ~12 MB a
 // minute, 1 GB over a long session). When the free list is empty and kCollectEvery objects have
-// been initialized since the last collection, guest memory (the pages ever written) is scanned for
-// the tag: an entry is live while any guest word pair (tag, index) names it (the object itself or
-// a copy anywhere), every other one goes on the free list. The table so stays near
-// kCollectEvery + the live objects (a scan of ~25 MB, 2-7 ms, every ~18 s of play). Host code
+// been initialized since the last collection, guest memory up to the locked cache (the pages ever
+// written) is scanned for the tag: an entry is live while any guest word pair (tag, index) names it
+// (the object itself or a copy anywhere), every other one goes on the free list. The table so stays
+// near kCollectEvery + the live objects (a scan of ~24 MB, 2-7 ms, every ~18 s of play). Host code
 // never keeps a pointer to an entry past the GX call that looked it up. Test aid
 // LM_OBJ_TABLE_LOG=1 logs each collection.
 template <typename T>
@@ -134,8 +140,9 @@ struct ObjTable {
         std::vector<u8> live(n, 0);
         const u32 want = bswap32(tag);  // as the host reads the big-endian word
         guestWrittenRanges([&](u32 off, u32 len) {
+            if (off >= kObjectScanEnd) return;
             const u32* w = reinterpret_cast<const u32*>(g_mem + off);
-            const u32 words = len / 4;
+            const u32 words = std::min(len, kObjectScanEnd - off) / 4;
             const auto check = [&](u32 i) {
                 if (w[i] == want) {
                     const u32 idx = bswap32(w[i + 1]);
@@ -152,6 +159,11 @@ struct ObjTable {
             }
             for (; i + 1 < words; i++) check(i);
         });
+        // An object the host made in tool memory (gallery.cpp's ending pictures) is the owner's for
+        // the session: the scan above cannot see it, so pin it rather than hand its entry to a new
+        // GXInitTexObj.
+        for (u32 i = 0; i < n; i++)
+            if (u32(hostp(owners[i]) - g_mem) >= kObjectScanEnd) live[i] = 1;
         freeList.clear();
         for (u32 i = n; i-- > 0;)
             if (!live[i]) freeList.push_back(i);  // lowest index last: reused first
@@ -578,8 +590,30 @@ int gx::smoothBandingLevel() {
 // F1 > Visuals > Rendering accuracy options -> Aurora. Test overrides: LM_ACCURACY=<mask>
 // (bit 0 integer TEV, bit 1 EFB color depth, bit 2 texture copy filter, bit 3 6-bit blending, bit 4 early-Z alpha
 // depth) and LM_ACCURACY_AB=<seconds>
-// (alternate between the configured options and all off every <seconds>, for A/B screenshots of one run).
+// (alternate between the configured options and all off every <seconds>, for A/B screenshots of one run;
+// the display copy filter pass alternates with them through displayCopyFilterOff).
 bool gx::enhancedOverridesEfbDepth() { return enh::configuredOn(); }
+
+namespace {
+// LM_ACCURACY_AB=<seconds>; 0 while the aid is off.
+double accuracyAbSeconds() {
+    static const double sAb = [] {
+        const char* e = std::getenv("LM_ACCURACY_AB");
+        return e ? std::atof(e) : 0.0;
+    }();
+    return sAb;
+}
+
+// The aid's block counter (elapsed / <seconds>), -1 while it is off. Host thread only, like both
+// callers (menu.cpp draw: applyAccuracySettings, then crt::update).
+long long accuracyAbPhase() {
+    const double seconds = accuracyAbSeconds();
+    if (!(seconds > 0.0)) return -1;
+    static const auto sStart = std::chrono::steady_clock::now();
+    const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
+    return (long long)(t / seconds);
+}
+}  // namespace
 
 void gx::applyAccuracySettings() {
     const auto& r = port::settings().rendering;
@@ -606,28 +640,21 @@ void gx::applyAccuracySettings() {
         flags |= GX_AURORA_ACCURACY_EFB_SMOOTH | (smooth == 1 ? GX_AURORA_ACCURACY_EFB_SMOOTH_NOISE : 0);
     static const char* sMask = std::getenv("LM_ACCURACY");
     if (sMask) flags = u32(std::strtoul(sMask, nullptr, 0));
-    static const double sAb = [] {
-        const char* e = std::getenv("LM_ACCURACY_AB");
-        return e ? std::atof(e) : 0.0;
-    }();
-    if (sAb > 0.0) {
-        static const auto sStart = std::chrono::steady_clock::now();
-        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - sStart).count();
-        const long long phase = (long long)(t / sAb);
-        const bool off = phase % 2 == 1;
+    const long long ab = accuracyAbPhase();
+    if (ab >= 0) {
+        const bool off = ab % 2 == 1;
         // Frame rate per phase (presented frames; use an uncapped frame rate to measure cost).
         static long long sPhase = 0;
         static int sFrames = 0;
-        if (phase != sPhase) {
+        if (ab != sPhase) {
             const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-            log("[accuracy] phase %lld (%s): %.1f fps, ended at %.1f", sPhase, sPhase % 2 ? "off" : "on", sFrames / sAb, now);
-            sPhase = phase;
+            log("[accuracy] phase %lld (%s): %.1f fps, ended at %.1f", sPhase, sPhase % 2 ? "off" : "on",
+                sFrames / accuracyAbSeconds(), now);
+            sPhase = ab;
             sFrames = 0;
         }
         sFrames++;
-        static const bool sFilter = port::settings().rendering.displayCopyFilter;
         if (off) flags = 0;
-        port::settings().rendering.displayCopyFilter = off ? false : sFilter;
     }
     if (flags != GXGetAuroraAccuracy()) GXSetAuroraAccuracy(flags);
     // LM_TEXGEN_BEYOND=0|1|2 (test aid): what a stage reads from a texcoord beyond GXSetNumTexGens
@@ -639,6 +666,17 @@ void gx::applyAccuracySettings() {
     }();
     (void)sBeyond;
 }
+
+// LM_ACCURACY_AB's "all off" phase, for the display copy filter pass (crt.cpp, which declares it).
+// The aid used to write rendering.displayCopyFilter every frame, so a save landing in the off
+// phase persisted display_copy_filter=false and the F1 checkbox flickered; the setting now keeps
+// what the player chose and the pass takes the override from here instead.
+namespace gx {
+bool displayCopyFilterOff() {
+    const long long ab = accuracyAbPhase();
+    return ab >= 0 && ab % 2 == 1;
+}
+}  // namespace gx
 
 // LM_HUD_TRACE=<first>,<last>[,<step>]: for those frames (GXCopyDisp count), every 2D draw, viewport,
 // scissor and texture copy with its guest call chain, to map HUD pieces to game functions.

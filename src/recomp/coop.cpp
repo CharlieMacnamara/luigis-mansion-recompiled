@@ -22,6 +22,7 @@
 
 #include "port/install.h"
 #include "port/settings.h"
+#include "recomp/env.h"
 #include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/runtime.h"
@@ -35,11 +36,6 @@ namespace {
 #define kSlotIndex VA(0x804D80B0)        // Koga::EnManager::sAppearPointSlotIndex
 #define kGamePad2 (VA(0x804D8078) + 4)  // sGamePad[1] (r13 + 0x11C on both releases)
 constexpr u32 kPatchFirst = 40, kPatchCount = 8;
-
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && *v != '0';
-}
 
 bool sActive = false;
 bool sFixes = false;

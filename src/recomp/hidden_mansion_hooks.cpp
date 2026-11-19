@@ -3,6 +3,7 @@
 // What each change is, and where PAL makes it: docs/HIDDEN_MANSION.md ("Difficulty and tuning").
 #include "recomp/dev_tools.h"
 #include "recomp/gameplay.h"
+#include "recomp/guest_util.h"
 #include "recomp/hidden_mansion.h"
 #include "recomp/hle.h"
 #include "recomp/lightning_test.h"
@@ -23,7 +24,6 @@ namespace {
 
 float rdf(u32 a) { return std::bit_cast<float>(rd32(a)); }
 void wrf(u32 a, float v) { wr32(a, std::bit_cast<u32>(v)); }
-bool inMem1(u32 a) { return a >= 0x80000000u && a < 0x81800000u; }
 
 // One log line the first time each hook changes something (verification aid).
 #define HM_FIRST(what)                                      \
@@ -106,7 +106,7 @@ HLE(fn_800E70BC) {
     const int want = wantHeart(hidden), base = baseHeart(hidden);
     if (want == base) return;
     const u32 p = player(c);
-    if (inMem1(p)) c.r[3] = u32(s32(rd32(p + kHeartCounter)) >= want);
+    if (gu::inMem1(p)) c.r[3] = u32(s32(rd32(p + kHeartCounter)) >= want);
     RULE_FIRST("fn_800E70BC heart threshold %d (%s rules; this game %d)", want, hm::variantName(hm::rulesVariant()), base);
 }
 
@@ -117,7 +117,7 @@ HLE(fn_800E7698) {
     const bool hidden = hm::hiddenActive();
     const int want = wantHeart(hidden), base = baseHeart(hidden);
     const u32 p = want != base ? player(c) : 0;
-    if (!inMem1(p)) return hm::callWithFlag(c, "fn_800E7698");
+    if (!gu::inMem1(p)) return hm::callWithFlag(c, "fn_800E7698");
     const s32 v = s32(rd32(p + kHeartCounter));
     const s32 shown = v >= want ? std::max(v, s32(base)) : std::min(v, s32(base - 1));
     if (shown != v) wr32(p + kHeartCounter, u32(shown));
@@ -144,8 +144,8 @@ HLE(fn_8009FCA8) {
     callOriginal(c, "fn_8009FCA8");
     if (!hm::palActive()) return;
     const u32 actor = rd32(self + 4);
-    const u32 model = inMem1(actor) ? rd32(actor + 0x808) : 0;
-    if (inMem1(model)) {
+    const u32 model = gu::inMem1(actor) ? rd32(actor + 0x808) : 0;
+    if (gu::inMem1(model)) {
         wrf(model + 0xD8, 2.0f);
         HM_FIRST("fn_8009FCA8 Chauncey +0xD8 = 2.0");
     }
@@ -173,8 +173,8 @@ static void roomUpdateAmbient(Ctx& c) {
     // Same record layout in both releases (European: read by the PAL-only fn_800179F8).
     const u32 roomNo = rd32(VA(0x803A3CA0) + 0xC) >> 24;
     const u32 rooms = rd32(VA(0x804D8178));
-    const u32 rec = inMem1(rooms) ? rd32(rooms + roomNo * 0x14C + 0x18) : 0;
-    if (!inMem1(rec)) return callOriginal(c, "fn_800168EC");
+    const u32 rec = gu::inMem1(rooms) ? rd32(rooms + roomNo * 0x14C + 0x18) : 0;
+    if (!gu::inMem1(rec)) return callOriginal(c, "fn_800168EC");
     u8 saved[3];
     for (int i = 0; i < 3; i++) {
         saved[i] = u8(rd8(rec + 0x2C + i));
@@ -245,7 +245,7 @@ HLE(fn_800B783C) {
 // Mansion rules off (no Boolossus movement mode in the USA release).
 HLE(fn_800B84E4) {
     const u32 self = c.r[3];
-    if (ver::pal() && inMem1(self)) {
+    if (ver::pal() && gu::inMem1(self)) {
         const u32 mode = self + VOFF(0x134C, 0x1350);
         static bool sRideSet = false;
         if (gameplay::current().alwaysRide && gameplay::rideAllowed(self)) {
@@ -295,7 +295,7 @@ HLE(fn_8009F1DC) {
     const u32 idx = (5 - before) % 3;
     if (idx == 2) return;
     const u32 ball = rd32(self + 0x21C + idx * 4);
-    if (!inMem1(ball)) return;
+    if (!gu::inMem1(ball)) return;
     static const u32 setPos = guestSymbol("fn_80067CB0");
     guestCallF(c, setPos, ball, rdf(ball + 0x44), rdf(ball + 0x48), 700.0);
     HM_FIRST("fn_8009F1DC Chauncey ball spawn z = +700");
@@ -308,8 +308,8 @@ HLE(fn_800A184C) {
     if (ver::pal()) return hm::callWithoutFlag(c, "fn_800A184C");
     if (!hm::palActive()) return callOriginal(c, "fn_800A184C");
     const u32 actor = rd32(c.r[3] + 4);
-    const u32 model = inMem1(actor) ? rd32(actor + 0x808) : 0;
-    if (!inMem1(model)) return callOriginal(c, "fn_800A184C");
+    const u32 model = gu::inMem1(actor) ? rd32(actor + 0x808) : 0;
+    if (!gu::inMem1(model)) return callOriginal(c, "fn_800A184C");
 
     // Weave: same sine table and angle units as the game (0x10000 = 360 degrees).
     const float t = rdf(0x804D8BF8);
@@ -326,13 +326,13 @@ HLE(fn_800A184C) {
     static const u32 shapeFn = guestSymbol("fn_800AC2B4");
     const u32 desc = guestCall1(c, shapeFn, model);
     u32 base = 0, n = 0;
-    if (inMem1(desc)) {
+    if (gu::inMem1(desc)) {
         const u32 type = rd32(desc);
         if (type == 1) base = rd32(desc + 4), n = 2;       // two scalars (PAL scales words 0-1)
         else if (type == 2) base = rd32(desc + 8), n = 6;  // two vectors
     }
     u32 saved[6] = {};
-    if (inMem1(base)) {
+    if (gu::inMem1(base)) {
         for (u32 i = 0; i < n; i++) {
             saved[i] = rd32(base + 4 * i);
             wrf(base + 4 * i, rdf(base + 4 * i) * 2.0f);
@@ -379,7 +379,7 @@ HLE(fn_800A5BA0) {  // Bowser throws the next bomb of the volley
     const u32 after = rd32(self + 0x22C);
     if (!hm::palActive() || after + 1 != before || after == 0 || !sBowserAlt[self]) return;
     const u32 bomb = rd32(self + 0x1AC + (3 - after) * 4);
-    if (inMem1(bomb)) sFastBombs.insert(bomb);
+    if (gu::inMem1(bomb)) sFastBombs.insert(bomb);
 }
 
 HLE(fn_800A926C) {  // bomb: enter "thrown" state
@@ -470,9 +470,9 @@ namespace {
 // Luigi's input readers see the main and C stick X negated (PAL negates the values it reads
 // from the pad at +0x44 / +0x54). Done by negating them in the pad for the call's duration.
 // Player 2's pad (2-player mode, coop.cpp) is an HLE allocation above MEM1, so the test is the
-// whole guest RAM window, not MEM1.
+// whole host window (guest_util.h), not MEM1.
 std::unordered_set<u32> sNegatedPads;
-bool guestRam(u32 a) { return a >= 0x80000000u && a < 0x84000000u; }
+bool guestRam(u32 a) { return gu::inHostWindow(a); }
 struct ScopedStickFlip {
     u32 pad = 0;
     explicit ScopedStickFlip(u32 p) {
@@ -523,7 +523,7 @@ HLE(fn_80041214) {
 HLE(fn_80009148) {
     const u32 px = c.r[5];
     callOriginal(c, "fn_80009148");
-    if (sInHud && inMem1(px)) wr16(px, u16(s16(640 - s16(rd16(px)))));
+    if (sInHud && gu::inMem1(px)) wr16(px, u16(s16(640 - s16(rd16(px)))));
 }
 
 HLE(fn_80055C54) {

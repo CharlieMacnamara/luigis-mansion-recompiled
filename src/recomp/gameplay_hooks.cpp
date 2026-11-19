@@ -7,6 +7,7 @@
 #include "recomp/coop.h"
 #include "recomp/coop_test.h"
 #include "recomp/enhanced_lighting.h"
+#include "recomp/guest_util.h"
 #include "recomp/hidden_mansion.h"
 #include "recomp/hle.h"
 #include "recomp/version.h"
@@ -23,8 +24,8 @@ namespace gameplay {
 namespace {
 
 // Guest memory: MEM1, or the host-made objects above it (hleAlloc, e.g. the AI messages the
-// test aids send through fn_800C0F08).
-bool inMem1(u32 a) { return (a >= 0x80000000u && a < 0x81800000u) || (a >= 0x81820000u && a < 0x81F00000u); }
+// test aids send through fn_800C0F08). guest_util.h owns which ranges those are.
+using gu::inHostObjects;
 s16 rds16(u32 a) { return s16(rd16(a)); }
 
 #define GP_FIRST(...)                                       \
@@ -115,7 +116,7 @@ float ambientFactor() {
 }  // namespace gameplay
 
 using gameplay::current;
-using gameplay::inMem1;
+using gameplay::inHostObjects;
 using gameplay::rds16;
 
 // ---- Damage ------------------------------------------------------------------------------
@@ -210,16 +211,16 @@ constexpr u32 kNoHeal = 0x4E4F4845u;  // "NOHE"
 void callLuigiMessage(Ctx& c) {
     const u32 luigi = c.r[3], id = c.r[4], data = c.r[5];
     // 13: heal by data+0x44 (0 = to full); a heart set up with hearts disabled heals nothing.
-    if (id == 13 && inMem1(data) && rd32(data + 0x44) == kNoHeal) {
+    if (id == 13 && inHostObjects(data) && rd32(data + 0x44) == kNoHeal) {
         GP_FIRST("hearts disabled: heart heals nothing");
         c.r[3] = 1;
         return;
     }
-    const float k = inMem1(luigi) ? luigiScale(luigi) : 1.0f;
+    const float k = inHostObjects(luigi) ? luigiScale(luigi) : 1.0f;
     // 14 / 15: event script commands that set health / maximum health to data+0x48 / +0x4C
     // (e.g. health = 100 when a new game arrives in the mansion), in original units.
     u32 field = 0, fieldOrig = 0;
-    if (k != 1.0f && inMem1(data) && (id == 14 || id == 15)) {
+    if (k != 1.0f && inHostObjects(data) && (id == 14 || id == 15)) {
         field = data + (id == 14 ? 0x48 : 0x4C);
         fieldOrig = rd32(field);
         if (s32(fieldOrig) > 0) {
@@ -233,7 +234,7 @@ void callLuigiMessage(Ctx& c) {
     // 21: a capture; for the boss portraits (types 64, 213, 220, 221) the portrait's rank comes
     // from Luigi's health (>= 90 / >= 60), so the handler sees it in original units.
     s32 hpOrig = 0;
-    const bool rank = k != 1.0f && id == 21 && inMem1(luigi);
+    const bool rank = k != 1.0f && id == 21 && inHostObjects(luigi);
     if (rank) {
         hpOrig = rds16(luigi + 0xFC);
         wr16(luigi + 0xFC, u32(scaleDown(hpOrig, k)) & 0xFFFF);
@@ -243,9 +244,9 @@ void callLuigiMessage(Ctx& c) {
     if (field) wr32(field, fieldOrig);
     // 59: leaving the map, health and maximum were copied into the record: store them in
     // original units.
-    if (id == 59 && inMem1(luigi)) {
+    if (id == 59 && inHostObjects(luigi)) {
         const u32 rec = rd32(luigi + 0x79C);
-        if (!inMem1(rec)) return;
+        if (!inHostObjects(rec)) return;
         if (k != 1.0f) {
             wr16(rec + 0, u32(scaleDown(rds16(rec + 0), k)) & 0xFFFF);
             wr16(rec + 2, u32(scaleDown(rds16(rec + 2), k)) & 0xFFFF);
@@ -263,7 +264,7 @@ void callLuigiMessage(Ctx& c) {
 HLE(fn_800AD5AC) {
     const u32 luigi = c.r[3];
     callOriginal(c, "fn_800AD5AC");
-    if (!inMem1(luigi)) return;
+    if (!inHostObjects(luigi)) return;
     const float k = current().healthScale;
     gameplay::setLuigiScale(luigi, k);
     if (k == 1.0f) return;
@@ -277,11 +278,11 @@ HLE(fn_800AD5AC) {
 HLE(fn_800AE1A4) {
     const u32 luigi = c.r[3];
     callOriginal(c, "fn_800AE1A4");
-    if (!inMem1(luigi)) return;
+    if (!inHostObjects(luigi)) return;
     const float k = current().healthScale;
     gameplay::setLuigiScale(luigi, k);
     const u32 rec = rd32(luigi + 0x79C);
-    if (k != 1.0f && inMem1(rec)) {
+    if (k != 1.0f && inHostObjects(rec)) {
         const s32 maxHp = gameplay::scaleUp(rds16(rec + 2), k, 999);
         const s32 hp = rds16(rec + 0) > 0 ? std::min(gameplay::scaleUp(rds16(rec + 0), k, 999), maxHp) : 1;
         wr16(luigi + 0xFFC, u32(maxHp) & 0xFFFF);
@@ -294,8 +295,8 @@ HLE(fn_800AE1A4) {
     }
     if (gameplay::logOn())
         log("[gameplay] restore Luigi %08X hp %d max %d (x%.2f; record %08X hp %d max %d)", luigi,
-            rds16(luigi + 0xFC), rds16(luigi + 0xFFC), k, rec, inMem1(rec) ? rds16(rec) : 0,
-            inMem1(rec) ? rds16(rec + 2) : 0);
+            rds16(luigi + 0xFC), rds16(luigi + 0xFFC), k, rec, inHostObjects(rec) ? rds16(rec) : 0,
+            inHostObjects(rec) ? rds16(rec + 2) : 0);
 }
 
 // ---- Ghost HP ---------------------------------------------------------------------------
@@ -351,16 +352,16 @@ u32 portraitRecord(s32 idx) { return VA(0x803D5CD0) + 4 + 2 * u32(idx); }  // pl
 
 HLE(fn_800C0F08) {
     const u32 self = c.r[3];
-    const u32 msg = inMem1(c.r[4]) ? rd32(c.r[4]) : 0;
+    const u32 msg = inHostObjects(c.r[4]) ? rd32(c.r[4]) : 0;
     if (coop::active()) coop::onGhostMessage(c);  // 2-player mode: messages from player 2
     cooptest::onMessage(self, msg);                // coop_test.cpp test aids (AI objects of the map)
-    if (inMem1(self)) ghostlights::onCharacterEvent(rd32(self + 0x808), msg, self, c.r[4]);  // ghost_lights.cpp
-    if (msg == 2 && inMem1(self)) enh::onGhostInBeam(rd32(self + 0x808));  // realistic flashlight flare
+    if (inHostObjects(self)) ghostlights::onCharacterEvent(rd32(self + 0x808), msg, self, c.r[4]);  // ghost_lights.cpp
+    if (msg == 2 && inHostObjects(self)) enh::onGhostInBeam(rd32(self + 0x808));  // realistic flashlight flare
     callOriginal(c, "fn_800C0F08");
-    if (msg == 21 && inMem1(self) && ghostlights::testForceLit(rd32(self + 0x808))) c.r[3] = 1;  // LM_GHOST_HUNT_BEAM
-    if ((msg != 6 && msg != 7) || !inMem1(self)) return;
+    if (msg == 21 && inHostObjects(self) && ghostlights::testForceLit(rd32(self + 0x808))) c.r[3] = 1;  // LM_GHOST_HUNT_BEAM
+    if ((msg != 6 && msg != 7) || !inHostObjects(self)) return;
     const u32 actor = rd32(self + 0x808);
-    if (!inMem1(actor) || rd32(actor + 0x3C) == 0) return;  // type 0: Luigi (both players, Mario)
+    if (!inHostObjects(actor) || rd32(actor + 0x3C) == 0) return;  // type 0: Luigi (both players, Mario)
     const float k = current().ghostHealthScale;
     gameplay::setGhostScale(self, k);
     if (k == 1.0f) return;
@@ -381,11 +382,11 @@ HLE(fn_800C0F08) {
 HLE(fn_800C08DC) {
     const u32 self = c.r[3];
     callOriginal(c, "fn_800C08DC");
-    if (!inMem1(self)) return;
+    if (!inHostObjects(self)) return;
     const float k = gameplay::ghostScale(self);
     if (k == 1.0f) return;
     const u32 actor = rd32(self + 0x808);
-    if (!inMem1(actor)) return;
+    if (!inHostObjects(actor)) return;
     const s32 idx = gameplay::portraitIndex(c, actor);
     if (idx < 0 || idx >= 23) return;
     const u32 rec = gameplay::portraitRecord(idx);
@@ -406,9 +407,9 @@ HLE(fn_800C08DC) {
 HLE(fn_80081BCC) {
     const float k = current().vacuumStrength;
     const u32 cap = c.r[3];
-    const u32 ghost = inMem1(cap) ? rd32(cap + 0x18) : 0;
-    if (inMem1(ghost)) ghostlights::onVacuumTick(ghost);  // ghost_lights.cpp
-    if (k == 1.0f || !inMem1(ghost)) return hm::callWithFlag(c, "fn_80081BCC");
+    const u32 ghost = inHostObjects(cap) ? rd32(cap + 0x18) : 0;
+    if (inHostObjects(ghost)) ghostlights::onVacuumTick(ghost);  // ghost_lights.cpp
+    if (k == 1.0f || !inHostObjects(ghost)) return hm::callWithFlag(c, "fn_80081BCC");
     const s32 before = rds16(ghost + 0xFC);
     hm::callWithFlag(c, "fn_80081BCC");
     const s32 after = rds16(cap + 0x98);
@@ -454,9 +455,9 @@ HLE(getValue__Q24Koga8ToolDataCFiPCcPPCc) {
         const char* v = std::getenv("LM_HEART_TABLES");
         return !(v && v[0] == '0');
     }();
-    if (!sTables || !current().noHeartDrops || !inMem1(out)) return;
+    if (!sTables || !current().noHeartDrops || !inHostObjects(out)) return;
     const u32 str = rd32(out);
-    if (!inMem1(str) || !isHeartName(gstr(str))) return;
+    if (!inHostObjects(str) || !isHeartName(gstr(str))) return;
     GP_FIRST("hearts disabled: table item %s -> nothing", gstr(str));
     wr32(out, guestNothing());
 }
@@ -479,9 +480,9 @@ bool heartLog() {
 void callChain(Ctx& c, char* out, size_t size) {
     int n = std::snprintf(out, size, "%08X", c.lr);
     u32 sp = c.r[1];
-    for (int i = 0; i < 6 && inMem1(sp) && n > 0 && size_t(n) < size; i++) {
+    for (int i = 0; i < 6 && inHostObjects(sp) && n > 0 && size_t(n) < size; i++) {
         sp = rd32(sp);
-        if (!inMem1(sp)) break;
+        if (!inHostObjects(sp)) break;
         n += std::snprintf(out + n, size - size_t(n), " %08X", rd32(sp + 4));
     }
 }
@@ -533,7 +534,7 @@ HLE(fn_800E58D4__Q24Koga9EnManagerFUlPQ24Koga8ToolDatal) {
 HLE(fn_800D1458) {
     const u32 self = c.r[3];
     callOriginal(c, "fn_800D1458");
-    if (!current().noHeartDrops || !inMem1(self)) return;
+    if (!current().noHeartDrops || !inHostObjects(self)) return;
     wr32(self + 0x238, gameplay::kNoHeal);
     log("[gameplay] hearts disabled, but a heart item was set up (%08X): it heals nothing", self);
 }

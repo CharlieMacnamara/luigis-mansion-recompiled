@@ -31,6 +31,7 @@
 #include "recomp/silly.h"
 
 #include "port/settings.h"
+#include "recomp/env.h"
 #include "recomp/frame.h"
 #include "recomp/guest_util.h"
 #include "recomp/hle.h"
@@ -56,10 +57,6 @@ namespace {
 
 // ---- settings and test aids ------------------------------------------------------------------
 
-float envFloat(const char* n, float def) {
-    const char* v = std::getenv(n);
-    return v && *v ? float(std::atof(v)) : def;
-}
 bool envColor(const char* n, unsigned& out) {
     const char* v = std::getenv(n);
     if (!v || !*v) return false;

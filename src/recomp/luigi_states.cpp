@@ -37,6 +37,7 @@
 #include "port/settings.h"
 #include "recomp/coop.h"
 #include "recomp/dev_tools.h"
+#include "recomp/env.h"
 #include "recomp/gameplay.h"
 #include "recomp/guest_util.h"
 #include "recomp/hle.h"
@@ -55,10 +56,6 @@
 namespace recomp::unused2 {
 namespace {
 
-bool envFlag(const char* n) {
-    const char* v = std::getenv(n);
-    return v && *v && *v != '0';
-}
 // Both releases: the Luigi fields used here sit below +0x134C (unchanged on the European game),
 // the functions are matched by name, data through VA(), patch 51 has a European line.
 bool usCode() { return true; }
@@ -81,9 +78,7 @@ constexpr u32 kCtrlState = 0x310, kCtrlSub = 0x314, kCtrlOverride = 0x360;
 constexpr u32 kSlotPoison = 0x41;  // -> motion 42 doku_lp
 constexpr u32 kModePanic = 4;
 
-// Guest pointer in MEM1 or the host-backed area above it (extraAlloc blocks).
-bool gptr(u32 a) { return a >= 0x80000000u && a < 0x81F00000u; }
-
+// The live actors and managers these fields are read from are MEM1 objects (guest_util.h).
 u32 sMsgBuf = 0;  // a message block for the game's handler (0x200 bytes, extra memory)
 u32 msgBuf(Ctx& c) {
     if (!sMsgBuf) sMsgBuf = extraAlloc(0x200);
@@ -103,9 +98,9 @@ constexpr u32 kCharacterSlot = 0xE08, kMaxSlots = 128;
 
 u32 luigi() {
     const u32 holder = rd32(kEnManagerPtr);
-    if (!gptr(holder)) return 0;
+    if (!gu::inMem1(holder)) return 0;
     const u32 mgr = rd32(holder + 8);
-    if (!gptr(mgr)) return 0;
+    if (!gu::inMem1(mgr)) return 0;
     const u32 idx = rd32(mgr + kCharacterSlot);
     const u32 count = rd32(kCharacterCount);
     if (idx >= kMaxSlots || (count && count <= kMaxSlots && idx >= count)) return 0;
@@ -467,7 +462,7 @@ HLE(fn_80046120) {
 HLE(fn_800AEEA8) {
     using namespace unused2;
     const u32 l = c.r[3], id = c.r[4], msg = c.r[5];
-    if (id == 0x38 && poisonOn() && gptr(msg) && gu::rdf(msg + 0xFC) < 1.0f && rd32(l + 0x3C) == 0) {
+    if (id == 0x38 && poisonOn() && gu::inMem1(msg) && gu::rdf(msg + 0xFC) < 1.0f && rd32(l + 0x3C) == 0) {
         // Same conditions as the mushroom case: not busy, not already changed size.
         const bool busy = rd8(l + 0x1142) != 0 || gu::call(c, GU_SYM("fn_80074D60"), {rd32(l + kCtrl)}) != 0 ||
                           gu::rdf(l + 0x1170) != 0.0f;
@@ -489,9 +484,9 @@ HLE(fn_800AEEA8) {
         return;
     }
     gameplay::callLuigiMessage(c);  // gameplay_hooks.cpp (Luigi's health, recovery hearts)
-    if (id == 2 && c.r[3] && crawlOn() && gptr(msg)) {
+    if (id == 2 && c.r[3] && crawlOn() && gu::inMem1(msg)) {
         const u32 src = gu::call(c, GU_SYM("fn_800AD504"), {rd32(msg + 4), rd32(msg + 8)});
-        if (gptr(src)) {
+        if (gu::inMem1(src)) {
             float d = 0;
             for (int i = 0; i < 3; i += 2) d += (gu::rdf(src + 4 * i) - gu::rdf(l + kPos + 4 * i)) * gu::rdf(l + kFacing + 4 * i);
             if (d < 0) startPanic(c, l);

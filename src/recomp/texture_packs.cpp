@@ -20,9 +20,9 @@
 // once, as PNG with the same names Dolphin's "Dump Textures" gives them, into
 // <data folder>/texture_dump/<game id>/, ready to be edited and dropped into a pack.
 //
-// Settings: [texture_packs] in settings.ini (this module's SettingsExtension): enabled, budget_mb,
-// dump_mips, and pack<N> = <0|1>,<folder name> in priority order. Dumping itself is not saved
-// (it is a pack-maker session switch).
+// Settings: [texture_packs] in settings.ini (this module's SettingsExtension): enabled, budget_mb
+// (default from physical RAM, see defaultBudgetMb), dump_mips, and pack<N> = <0|1>,<folder name> in
+// priority order. Dumping itself is not saved (it is a pack-maker session switch).
 //
 // Test aids: LM_TEXPACK_DIR=<dir> (packs folder), LM_TEXPACKS=0|1 (master switch),
 // LM_TEXDUMP=1|<dir> (dump from the start), LM_TEXPACK_AT=<frame>:<action>[,...][;...] (or '|') with
@@ -66,6 +66,10 @@
 #include <windows.h>
 #include <shellapi.h>
 #pragma comment(lib, "shell32.lib")
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -83,9 +87,41 @@ struct PackConf {
     bool on = true;
 };
 
+// Physical RAM in MB, 0 when it cannot be read: the default pack cache is sized from it (an 8 GB
+// machine and a 32 GB one cannot both want the 2048 MB a 16 GB machine does).
+int hostRamMb() {
+#ifdef _WIN32
+    MEMORYSTATUSEX st{};
+    st.dwLength = sizeof(st);
+    if (!GlobalMemoryStatusEx(&st)) return 0;
+    return int(st.ullTotalPhys >> 20);
+#elif defined(__APPLE__)
+    uint64_t bytes = 0;
+    size_t len = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &len, nullptr, 0) != 0) return 0;
+    return int(bytes >> 20);
+#else
+    const long pages = sysconf(_SC_PHYS_PAGES), pageSize = sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || pageSize <= 0) return 0;
+    return int((uint64_t(pages) * uint64_t(pageSize)) >> 20);
+#endif
+}
+
+// 8 GB gets 512 MB: a 56-minute session on one had 188 MB of a 4K pack resident with 0 evictions of
+// the 2048 MB default, and the OS was already compressing the process at 2.0 GB private (206 s of
+// stalls), so the next 1.8 GB the old ceiling allowed is what has to go. Every value is one the
+// "Texture memory for packs" combo offers, so the menu never shows a number that is not in force.
+int defaultBudgetMb() {
+    const int ram = hostRamMb();
+    if (ram <= 0) return 1024;
+    if (ram <= 8192) return 512;
+    if (ram <= 12288) return 1024;
+    return 2048;
+}
+
 struct Conf {
     bool enabled = false;  // master switch (off by default)
-    int budgetMb = 2048;  // replacement GPU cache
+    int budgetMb = defaultBudgetMb();  // replacement GPU cache
     bool dumpMips = true;
     std::vector<PackConf> packs;  // priority order, first wins
 };
@@ -710,7 +746,8 @@ bool drawMenu() {
     }
     ImGui::SetItemTooltip("Graphics memory replacement textures may use. Past it the least recently drawn\n"
                           "ones are released and loaded again when needed (a short pop-in).\n"
-                          "Large HD packs: 2-4 GB on cards with 8 GB or more.");
+                          "Default from the machine's RAM: 512 MB on 8 GB, 2 GB from 16 GB up.\n"
+                          "Large HD packs: raise it to 2-4 GB on a machine with 16 GB or more.");
     const auto st = aurora::texture::replacement_stats();
     ImGui::TextDisabled("On the GPU: %llu textures, %.0f MB%s", (unsigned long long)st.cachedTextures,
                         st.cachedBytes / (1024.0 * 1024.0),

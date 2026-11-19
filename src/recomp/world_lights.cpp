@@ -16,6 +16,8 @@
 
 #include "port/settings.h"
 #include "recomp/enhanced_lighting.h"
+#include "recomp/env.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/rarc.h"
 #include "recomp/silly_world.h"
@@ -37,14 +39,6 @@ namespace {
 
 using aurora::gfx::ExtraLight;
 
-int envInt(const char* name, int def) {
-    const char* v = std::getenv(name);
-    return v && *v ? std::atoi(v) : def;
-}
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && *v != '0';
-}
 // LM_WORLD_LIGHT_LOG=N: every N frames, every emitter and the lights sent.
 const int sLog = envInt("LM_WORLD_LIGHT_LOG", 0);
 const bool sForce = envFlag("LM_WORLD_LIGHTS");  // test aid: on regardless of the setting
@@ -52,11 +46,8 @@ const bool sForce = envFlag("LM_WORLD_LIGHTS");  // test aid: on regardless of t
 // without in the same scene).
 const bool sAB = envFlag("LM_WORLD_LIGHT_AB");
 
-bool guestPtr(u32 p) { return p >= 0x80000000u && p < 0x81800000u; }
-
 #define kPtclMgr VA(0x803D990C)  // lbl_803D990C: LPS particle manager
 #define kCamera VA(0x803A3820)   // game camera
-#define kCamViewMtx VOFF(0x18C, 0x198)
 // Manager +0xAB4: the active group; group +0x2A0: sentinel emitter of its active list. Emitter
 // +0x20C next, +0xBE flags (8 drawn, 2 emitting, 0x40 room not visible), +0x214 world position.
 constexpr u32 kMgrGroup = 0xAB4, kGroupList = 0x2A0;
@@ -183,7 +174,7 @@ float flameLevel(u32 e, u32 flags) {
     const float particles = float(std::max(s32(rd32(e + 0x74)) + s32(rd32(e + 0xB0)), 0));
     bool lit = (flags & 2) != 0;
     const u32 owner = rd32(e + 0xC4);
-    if (guestPtr(owner) && rd32(owner + 0x30) == e) {
+    if (gu::inMem1(owner) && rd32(owner + 0x30) == e) {
         const u8 state = rd8(owner + 0x10);
         lit = lit && state >= 1 && state <= 3;
     }
@@ -339,7 +330,7 @@ void buildLamps() {
 // flag 61, the blackout). Evaluated once per frame per room (sLitCache).
 bool roomVisible(int room) {
     const u32 tab = rd32(VA(0x803A4BB0) + 4 * u32(s32(s8(rd8(VA(0x804D8158))))));
-    return guestPtr(tab) && (rd16(tab + u32(room) * 0xC) & 1);
+    return gu::inMem1(tab) && (rd16(tab + u32(room) * 0xC) & 1);
 }
 Ctx* sCtx = nullptr;  // guest context of the current onMainView (for the game's room-lit test)
 std::unordered_map<int, bool> sLitCache;
@@ -349,7 +340,7 @@ bool roomLit(int room) {
     if (it != sLitCache.end()) return it->second;
     const u32 rooms = rd32(VA(0x804D8178));
     bool lit = false;
-    if (guestPtr(rooms)) {
+    if (gu::inMem1(rooms)) {
         static const u32 fn = guestSymbol("fn_80018D78");
         if (sCtx && fn) {
             const Ctx saved = *sCtx;
@@ -383,7 +374,7 @@ void onMainView(Ctx& c) {
     if (sRoomOn) {
         const u32 rooms = rd32(VA(0x804D8178));
         const u32 room = rd32(VA(0x803A3CA0) + 0xC) >> 24;
-        if (guestPtr(rooms) && room < 0x80) {
+        if (gu::inMem1(rooms) && room < 0x80) {
             const u32 f = rooms + room * 0x14C + 6;
             if (!(rd8(f) & 0x80)) {
                 wr8(f, rd8(f) | 0x80);
@@ -399,7 +390,7 @@ void onMainView(Ctx& c) {
     // Live, visible emitters of a known kind.
     std::vector<Source> src;
     const u32 group = rd32(kPtclMgr + kMgrGroup);
-    const u32 sentinel = guestPtr(group) ? rd32(group + kGroupList) : 0;
+    const u32 sentinel = gu::inMem1(group) ? rd32(group + kGroupList) : 0;
     // Test aid LM_TEST_BLOWOUT=<frame>[,<relight frame>] (main-view frames of the map): every visible
     // lit candle goes out at <frame> and is relit at <relight frame>, with exactly the writes the
     // game makes (fn_80163D58 vacuum blow-out: emitter +0xBE = 0x0C, state 4; fn_80164140 fire
@@ -411,9 +402,9 @@ void onMainView(Ctx& c) {
     }();
     if (int(sFrame) == sBlow.first || int(sFrame) == sBlow.second) {
         const bool out = int(sFrame) == sBlow.first;
-        for (u32 e = guestPtr(sentinel) ? rd32(sentinel + kEmNext) : 0; guestPtr(e) && e != sentinel; e = rd32(e + kEmNext)) {
+        for (u32 e = gu::inMem1(sentinel) ? rd32(sentinel + kEmNext) : 0; gu::inMem1(e) && e != sentinel; e = rd32(e + kEmNext)) {
             const u32 owner = rd32(e + 0xC4);
-            if (!guestPtr(owner) || rd32(owner + 0x30) != e || (rd16(e + kEmFlags) & 0x40)) continue;
+            if (!gu::inMem1(owner) || rd32(owner + 0x30) != e || (rd16(e + kEmFlags) & 0x40)) continue;
             if (out && rd8(owner + 0x10) == 1) {
                 wr16(e + kEmFlags, 0x0C), wr8(owner + 0x10, 4);
                 log("[worldlight] f%u test: candle %08X blown out", sFrame, e);
@@ -424,7 +415,7 @@ void onMainView(Ctx& c) {
         }
     }
     int n = 0;
-    for (u32 e = guestPtr(sentinel) ? rd32(sentinel + kEmNext) : 0; guestPtr(e) && e != sentinel && n < 512;
+    for (u32 e = gu::inMem1(sentinel) ? rd32(sentinel + kEmNext) : 0; gu::inMem1(e) && e != sentinel && n < 512;
          e = rd32(e + kEmNext), n++) {
         const u32 flags = rd16(e + kEmFlags);
         const float p[3] = {rdf32(e + kEmPos), rdf32(e + kEmPos + 4), rdf32(e + kEmPos + 8)};
@@ -438,7 +429,7 @@ void onMainView(Ctx& c) {
             const u32 owner = rd32(e + 0xC4);
             log("[worldlight] f%u emitter %08X %-16s flags %04X pos %.0f,%.0f,%.0f particles %d owner %08X state %d", sFrame, e,
                 res ? res->name.c_str() : "?", flags, p[0], p[1], p[2], s32(rd32(e + 0x74)) + s32(rd32(e + 0xB0)), owner,
-                guestPtr(owner) ? int(rd8(owner + 0x10)) : -1);
+                gu::inMem1(owner) ? int(rd8(owner + 0x10)) : -1);
         }
         if (!res || !res->kind) continue;
         if ((flags & 0x48) != 0x08) continue;            // drawn, room visible
@@ -464,9 +455,9 @@ void onMainView(Ctx& c) {
     // Research aid (LM_WORLD_LIGHT_LOG >= 3): once, 200 frames into a map, where the candle
     // emitters are referenced from (holder objects).
     if (sLog >= 3 && sFrame == 200) {
-        for (u32 e = guestPtr(sentinel) ? rd32(sentinel + kEmNext) : 0; guestPtr(e) && e != sentinel; e = rd32(e + kEmNext)) {
+        for (u32 e = gu::inMem1(sentinel) ? rd32(sentinel + kEmNext) : 0; gu::inMem1(e) && e != sentinel; e = rd32(e + kEmNext)) {
             if (std::strncmp(emitterName(e), "candle", 6) != 0) continue;
-            for (u32 a = 0x80000000u; a < 0x81800000u; a += 4)
+            for (u32 a = 0x80000000u; a < gu::kMem1End; a += 4)
                 if (rd32(a) == e) log("[worldlight] emitter %08X referenced at %08X", e, a);
         }
     }
@@ -507,7 +498,8 @@ void onMainView(Ctx& c) {
     }
 
     float view[12];
-    for (int i = 0; i < 12; i++) view[i] = rdf32(kCamera + kCamViewMtx + 4 * i);
+    const u32 viewSrc = gu::viewMatrix();
+    for (int i = 0; i < 12; i++) view[i] = rdf32(viewSrc + 4 * i);
     std::vector<ExtraLight> lights;
     lights.reserve(src.size() + 1);
     const float master = std::clamp(w.masterIntensity, 0.0f, 3.0f);
@@ -589,8 +581,8 @@ void onMainView(Ctx& c) {
     // screen's soft green glow (the belt one stays dark).
     if (w.on[port::kWlSparkles] || sForce) {
         const u32 lu = rd32(VA(0x803D48A0));
-        const u32 gbh = guestPtr(lu) ? rd32(lu + 0x7AC) : 0;
-        if (guestPtr(gbh) && !(rd32(gbh + 0x40) & 0x6000) && rd32(gbh + 0x3C) == 0x0A) {
+        const u32 gbh = gu::inMem1(lu) ? rd32(lu + 0x7AC) : 0;
+        if (gu::inMem1(gbh) && !(rd32(gbh + 0x40) & 0x6000) && rd32(gbh + 0x3C) == 0x0A) {
             const float p[3] = {rdf32(gbh + 0x44), rdf32(gbh + 0x48) + 10.0f, rdf32(gbh + 0x4C)};
             const float up = rdf32(gbh + 0x48) - rdf32(lu + 0x48);
             if (sLog && logNow) log("[worldlight] f%u gbh %.0f above Luigi", sFrame, up);
@@ -618,9 +610,9 @@ void onMainView(Ctx& c) {
         static int sElem = 0;
         static float sPos[3] = {};
         const u32 lu = rd32(VA(0x803D48A0));
-        const int mode = guestPtr(lu) ? s32(rd32(lu + 0x1180)) : 0;
-        const u32 noz = guestPtr(lu) ? rd32(lu + 0x7A4) : 0;
-        const bool spraying = (mode >= 2 && mode <= 4) && guestPtr(noz) && (w.on[port::kWlSprays] || sForce);
+        const int mode = gu::inMem1(lu) ? s32(rd32(lu + 0x1180)) : 0;
+        const u32 noz = gu::inMem1(lu) ? rd32(lu + 0x7A4) : 0;
+        const bool spraying = (mode >= 2 && mode <= 4) && gu::inMem1(noz) && (w.on[port::kWlSprays] || sForce);
         if (spraying) {
             sElem = mode;
             const float lp[3] = {rdf32(lu + 0x44), rdf32(lu + 0x48), rdf32(lu + 0x4C)};
@@ -665,7 +657,7 @@ void onMainView(Ctx& c) {
         // That eye is far outside (thousands of units): the point light goes 700 units from Luigi
         // toward it, so the room gets the flash from the window side without a huge radius.
         const u32 lu = rd32(VA(0x803D48A0));
-        if (guestPtr(lu)) {
+        if (gu::inMem1(lu)) {
             const float lp[3] = {rdf32(lu + 0x44), rdf32(lu + 0x48) + 100.0f, rdf32(lu + 0x4C)};
             float d[3] = {sStrikePos[0] - lp[0], sStrikePos[1] - lp[1], sStrikePos[2] - lp[2]};
             const float len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
@@ -681,7 +673,7 @@ void onMainView(Ctx& c) {
         l.flags = aurora::gfx::ExtraLightSpecular | aurora::gfx::ExtraLightTranslucent;
         l.id = 0x5700FFFFu;
         // The flash lights Luigi's room (it comes in through that room's windows).
-        if (guestPtr(lu)) {
+        if (gu::inMem1(lu)) {
             const float lp[3] = {rdf32(lu + 0x44), rdf32(lu + 0x48) + 100.0f, rdf32(lu + 0x4C)};
             enh::limitToRoom(l, roomAt(lp), sStrikePos);
         }
@@ -693,7 +685,7 @@ void onMainView(Ctx& c) {
     if (logNow) {
         log("[worldlight] f%u %d emitters, %zu lights", sFrame, n, lights.size());
         const u32 lu = rd32(VA(0x803D48A0));
-        if (guestPtr(lu)) {
+        if (gu::inMem1(lu)) {
             const u32 noz = rd32(lu + 0x7A4);
             const float lp[3] = {rdf32(lu + 0x44), rdf32(lu + 0x48) + 50.0f, rdf32(lu + 0x4C)};
             const int lr = roomAt(lp);
@@ -701,8 +693,8 @@ void onMainView(Ctx& c) {
                 int(roomLit(lr)), lr >= 0 ? int(roomVisible(lr)) : -1);
             log("[worldlight] f%u luigi %.0f,%.0f,%.0f v50 %.2f,%.2f,%.2f v5c %.2f,%.2f,%.2f mode %d nozzle %.0f,%.0f,%.0f", sFrame,
                 rdf32(lu + 0x44), rdf32(lu + 0x48), rdf32(lu + 0x4C), rdf32(lu + 0x50), rdf32(lu + 0x54), rdf32(lu + 0x58),
-                rdf32(lu + 0x5C), rdf32(lu + 0x60), rdf32(lu + 0x64), s32(rd32(lu + 0x1180)), guestPtr(noz) ? rdf32(noz + 0x44) : 0.f,
-                guestPtr(noz) ? rdf32(noz + 0x48) : 0.f, guestPtr(noz) ? rdf32(noz + 0x4C) : 0.f);
+                rdf32(lu + 0x5C), rdf32(lu + 0x60), rdf32(lu + 0x64), s32(rd32(lu + 0x1180)), gu::inMem1(noz) ? rdf32(noz + 0x44) : 0.f,
+                gu::inMem1(noz) ? rdf32(noz + 0x48) : 0.f, gu::inMem1(noz) ? rdf32(noz + 0x4C) : 0.f);
         }
     }
 }
@@ -711,7 +703,7 @@ void onMainView(Ctx& c) {
 HLE(getResource__10JKRArchiveFUlPCc) {
     const u32 namePtr = c.r[5];
     callOriginal(c, "getResource__10JKRArchiveFUlPCc");
-    if (!guestPtr(namePtr) || !guestPtr(c.r[3])) return;
+    if (!gu::inMem1(namePtr) || !gu::inMem1(c.r[3])) return;
     const char* name = gstr(namePtr);
     const size_t len = strnlen(name, 64);
     noteResource(name, c.r[3]);
@@ -727,10 +719,10 @@ HLE(fn_8015FE9C) {
     const u32 res = c.r[4];
     const u32 lr = c.lr, sp = c.r[1];
     callOriginal(c, "fn_8015FE9C");
-    if (guestPtr(c.r[3])) sEmitterRes[c.r[3]] = res, sFlame.erase(c.r[3]);  // pooled emitters are reused
-    if (sLog >= 3 && guestPtr(c.r[3])) {
+    if (gu::inMem1(c.r[3])) sEmitterRes[c.r[3]] = res, sFlame.erase(c.r[3]);  // pooled emitters are reused
+    if (sLog >= 3 && gu::inMem1(c.r[3])) {
         u32 s = sp, chain[4] = {};
-        for (int i = 0; i < 4 && guestPtr(s); i++) chain[i] = rd32((s = rd32(s)) + 4);
+        for (int i = 0; i < 4 && gu::inMem1(s); i++) chain[i] = rd32((s = rd32(s)) + 4);
         log("[worldlight] create emitter %08X %s lr %08X<%08X<%08X<%08X", c.r[3], emitterName(c.r[3]), lr, chain[0], chain[1], chain[2]);
     }
 }
@@ -739,7 +731,7 @@ HLE(fn_8015FE9C) {
 HLE(fn_80029250) {
     const u32 entry = c.r[3];
     callOriginal(c, "fn_80029250");
-    if (!guestPtr(entry)) return;
+    if (!gu::inMem1(entry)) return;
     sStrikeFrame = sFrame;
     if (sLog) log("[worldlight] f%u lightning strike (thunder entry %08X)", sFrame, entry);
 }

@@ -35,6 +35,8 @@
 #include "recomp/coop.h"
 
 #include "port/settings.h"
+#include "recomp/env.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/runtime.h"
 #include "recomp/silly_world.h"
@@ -70,18 +72,15 @@ constexpr u32 kFlagBase = aurora::gfx::ExtraLightSpecular;
 // USA addresses (VA() maps them on the European game).
 #define kActorSlots VA(0x803D48A0)  // lbl_803D48A0: live characters (slot 0 = Luigi)
 #define kActorCount VA(0x804D8750)  // lbl_804D8750
-#define kTypeTable VA(0x8033B590)   // lbl_8033B590: character types, 0x1C each
 #define kEnTypes VA(0x804D8C80)     // Koga::EnTypesManager::sManager
-#define kCamera VA(0x803A3820)      // lbl_803A3820: game camera
-#define kCamViewMtx VOFF(0x18C, 0x198)  // 3x4 GX view matrix (fn_80057CFC; +0xC on the European camera)
 constexpr u32 kMaxSlots = 128;      // lbl_803D48A0 is 0x200 bytes
-constexpr u32 kTypeCount = 0x29C8 / 0x1C;
+
+// Character types lbl_8033B590: one owner in guest_util.h (gu::typeTable, stride, fields, count).
+using gu::kTypeClass, gu::kTypeCount, gu::kTypeFlags, gu::kTypeName, gu::kTypeStride;
 
 // Character (MoveObj) fields.
 constexpr u32 kActType = 0x3C, kActFlags = 0x40, kActPos = 0x44, kActRoom = 0xB4;
 constexpr u32 kActAlpha = 0xE3, kActBright = 0xE4, kActHp = 0xFC;
-// Type table fields.
-constexpr u32 kTypeStride = 0x1C, kTypeFlags = 0x08, kTypeClass = 0x14, kTypeName = 0x18;
 constexpr u32 kTypeFlagGhost = 8;
 // EnemyParam (0x218 per character type): TParamT values sit 0x10 into each parameter.
 constexpr u32 kParamStride = 0x218, kParamLife = 0x1C, kParamElement = 0x198, kParamBright = 0x1FC;
@@ -101,14 +100,6 @@ enum : u32 {
     kMsgBallWater = 18,
 };
 
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && *v != '0';
-}
-int envInt(const char* name, int def) {
-    const char* v = std::getenv(name);
-    return v && *v ? std::atoi(v) : def;
-}
 // LM_GHOST_LIGHT_LOG=1: every ghost every frame (N > 1: every N frames), plus every event.
 const int sLog = envInt("LM_GHOST_LIGHT_LOG", 0);
 // LM_GHOST_LIGHT_DIFF=1 (research aid): bytes 0..0x200 of each drawn ghost that changed since
@@ -200,7 +191,7 @@ float smoothNoise(u32 frame, u32 b) {
 }
 
 const char* typeName(u32 type) {
-    const u32 p = rd32(kTypeTable + type * kTypeStride + kTypeName);
+    const u32 p = rd32(gu::typeTable() + type * kTypeStride + kTypeName);
     return guestPtr(p) ? gstr(p) : "?";
 }
 
@@ -214,7 +205,7 @@ u32 paramBase(u32 type) {
 bool isGhostActor(u32 a) {
     if (!guestPtr(a)) return false;
     const u32 type = rd32(a + kActType);
-    return type < kTypeCount && (rd16(kTypeTable + type * kTypeStride + kTypeFlags) & kTypeFlagGhost);
+    return type < kTypeCount && (rd16(gu::typeTable() + type * kTypeStride + kTypeFlags) & kTypeFlagGhost);
 }
 
 // Ghost element (EnemyParam "Element"): 1 fire, 2 water, 3 ice. Read from the weakness test at
@@ -301,7 +292,7 @@ void dumpTypes() {
     if (sDone || !paramBase(0)) return;
     sDone = true;
     for (u32 type = 0; type < kTypeCount; type++) {
-        const u32 e = kTypeTable + type * kTypeStride;
+        const u32 e = gu::typeTable() + type * kTypeStride;
         if (!(rd16(e + kTypeFlags) & kTypeFlagGhost)) continue;
         const u32 pb = paramBase(type);
         log("[ghostlight] type %3u %-10s cls %2d life %4d element %d bright %08X amb %08X bind %d frames %.0f..%.0f",
@@ -327,7 +318,8 @@ void update(Ctx& c) {
 
     if (sLog) dumpTypes();
     float view[12];
-    for (int i = 0; i < 12; i++) view[i] = rdf32(kCamera + kCamViewMtx + 4 * i);
+    const u32 viewSrc = gu::viewMatrix();  // lbl_803A3820 +0x18C, as fn_80057CFC loads it
+    for (int i = 0; i < 12; i++) view[i] = rdf32(viewSrc + 4 * i);
 
     static const u32 roomVisible = guestSymbol("fn_8001CE1C");
     const Ctx saved = c;
@@ -339,16 +331,18 @@ void update(Ctx& c) {
         if (guestPtr(l))
             log("[ghostlight] f%u retrace %u luigi %.0f,%.0f,%.0f room %u", sFrame, viRetraceCount(), rdf32(l + kActPos),
                 rdf32(l + kActPos + 4), rdf32(l + kActPos + 8), rd32(VA(0x803A3CA0) + 0xC) >> 24);
-        // Once: the room table (lbl_804D8170, 0x30 per room, int bounds at +0x8/+0x14), to find
-        // rooms for LM_TELEPORT.
+        // Once: the room table (lbl_804D8170, enumerated in enhanced_lighting.h), to find rooms
+        // for LM_TELEPORT.
         static bool sRooms = false;
         const u32 rooms = rd32(VA(0x804D8170));
         if (!sRooms && guestPtr(rooms)) {
             sRooms = true;
-            for (u32 r = 0; r < 80; r++) {
-                const u32 b = rooms + r * 0x30;
-                const int lo[3] = {s32(rd32(b + 8)), s32(rd32(b + 12)), s32(rd32(b + 16))};
-                const int hi[3] = {s32(rd32(b + 20)), s32(rd32(b + 24)), s32(rd32(b + 28))};
+            for (u32 r = 0; r < enh::kRoomCount; r++) {
+                const u32 b = rooms + r * enh::kRoomStride;
+                const int lo[3] = {s32(rd32(b + enh::kRoomMin)), s32(rd32(b + enh::kRoomMin + 4)),
+                                   s32(rd32(b + enh::kRoomMin + 8))};
+                const int hi[3] = {s32(rd32(b + enh::kRoomMax)), s32(rd32(b + enh::kRoomMax + 4)),
+                                   s32(rd32(b + enh::kRoomMax + 8))};
                 if (hi[0] <= lo[0] || hi[0] - lo[0] > 20000) continue;
                 log("[ghostlight] room %2u min %d,%d,%d max %d,%d,%d", r, lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
             }
@@ -358,7 +352,7 @@ void update(Ctx& c) {
         const u32 a = rd32(kActorSlots + 4 * i);
         if (!isGhostActor(a)) continue;
         const u32 type = rd32(a + kActType);
-        const u32 tEntry = kTypeTable + type * kTypeStride;
+        const u32 tEntry = gu::typeTable() + type * kTypeStride;
         const int cls = s16(rd16(tEntry + kTypeClass));
         const u32 flags = rd32(a + kActFlags);
 

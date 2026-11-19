@@ -9,6 +9,8 @@
 // `model/<name>.arc`, otherwise from the loose disc file `/model/<name>.szp`.
 #include "port/install.h"
 #include "port/settings.h"
+#include "recomp/env.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/rarc.h"
 #include "recomp/runtime.h"
@@ -22,11 +24,6 @@
 
 namespace recomp {
 namespace {
-
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && *v != '0';
-}
 
 // ---- Model swaps: early Poltergust (vbody) and early Bogmire (shadow) ------------------------
 // fn_80061C94(archive, registry entry) sets up a loaded model archive: the /key files into the
@@ -261,15 +258,11 @@ namespace {
 // effect is +0x10 = 1: every Toad uses the green set. The port writes it at each map setup
 // (for Toads set up after the model has loaded) and also fixes up live Toads every frame
 // (unusedModelsFrame), because the code alone misses the Toads placed at map load.
-#define kKinopioTexSet VA(0x8033BA38)  // lbl_8033B590 + 42 * 0x1C + 0x10
-#define kTypeTableVA VA(0x8033B590)    // character types
 #define kTxpTableVA VA(0x80389B68)     // per-model texture-pattern lists, 0x40 each
 #define kActorSlotsVA VA(0x803D48A0)   // live actors (slot 0 = Luigi)
 constexpr u32 kTypeKinopio = 42;
 constexpr u32 kActorSlotCount = 128;  // lbl_803D48A0 is 0x200 bytes
 constexpr u32 kTexSetRetail = 0, kTexSetGreen = 1;
-
-bool inMem1(u32 a) { return a >= 0x80000000u && a < 0x81800000u; }
 
 // Dialogue speaker icons: fn_80041DB8 loads the 19 textures named by the pointer table at
 // lbl_80305148 + 0x360 into 0x18-byte sprites at lbl_803CE7D0 + 0xA90. Despite the names,
@@ -294,7 +287,7 @@ void swapToadIcon(bool green) {
     // Sprite: +0x0C colour, +0x10 texture object (fn_8003BDD4 builds it from the .bti).
     const u32 toad = kIconSpritesVA + kIconSpriteOff + kIconSpriteSize * kIconToad + 0x10;
     const u32 greenTex = rd32(kIconSpritesVA + kIconSpriteOff + kIconSpriteSize * kIconGreenToad + 0x10);
-    if (!inMem1(greenTex)) return;  // not loaded yet
+    if (!gu::inMem1(greenTex)) return;  // not loaded yet
     const u32 cur = rd32(toad);
     if (green && cur != greenTex) {  // first time, or the game reloaded its icons
         sSaved = cur;
@@ -330,17 +323,17 @@ void unusedModelsFrame() {
     }
     static bool sApplied = false;
     if (!green && !sApplied) return;
-    const u32 typeEntry = kTypeTableVA + 0x1C * kTypeKinopio;
-    const u32 txpRec = kTxpTableVA + (rd32(typeEntry) << 6);  // per-model .txp list (fn_80187974)
-    if (!kTypeTableVA || !kTxpTableVA || !kActorSlotsVA) return;
+    const u32 kino = gu::typeEntry(kTypeKinopio);
+    const u32 txpRec = kTxpTableVA + (rd32(kino + gu::kTypeModel) << 6);  // per-model .txp list (fn_80187974)
+    if (!gu::typeTable() || !kTxpTableVA || !kActorSlotsVA) return;
     const u32 count = rd32(txpRec + 0x20), list = rd32(txpRec + 0x24);
-    if (count <= kTexSetGreen || !inMem1(list)) return;
+    if (count <= kTexSetGreen || !gu::inMem1(list)) return;
     const u32 greenTxp = rd32(list + 4 * kTexSetGreen);
     for (u32 i = 0; i < kActorSlotCount; i++) {
         const u32 a = rd32(kActorSlotsVA + 4 * i);
-        if (!inMem1(a) || rd32(a + 0x3C) != kTypeKinopio) continue;
+        if (!gu::inMem1(a) || rd32(a + 0x3C) != kTypeKinopio) continue;
         const u32 m = rd32(a + 4);
-        if (!inMem1(m)) continue;
+        if (!gu::inMem1(m)) continue;
         const u32 cur = rd32(m + 0xA4);
         if (green && cur != greenTxp) {
             wr32(m + 0xA4, greenTxp);
@@ -356,8 +349,9 @@ void unusedModelsFrame() {
 void unusedModelsMapSetup() {
     static const bool sEnv = envFlag("LM_GREEN_TOAD");
     const bool green = sEnv || port::settings().enhancements.greenToad;
-    const u32 a = kKinopioTexSet;
-    if (!a) return;
+    // lbl_8033B590 + 42 * 0x1C + 0x10: kinopio2's texture-set index.
+    const u32 a = gu::typeEntry(kTypeKinopio) + gu::kTypeTexSet;
+    if (!gu::typeTable()) return;
     const u32 cur = rd32(a);
     if (cur != kTexSetRetail && cur != kTexSetGreen) {  // not the table we expect
         static bool sWarned = false;

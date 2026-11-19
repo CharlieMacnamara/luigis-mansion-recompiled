@@ -49,6 +49,13 @@ void endScene();
 // World (game) space -> view space with the current camera (lbl_803A3820 view eye/target).
 // False if there is no camera yet.
 bool worldToView(const float world[3], float view[3]);
+// Room table lbl_804D8170 (a pointer at that address): kRoomCount entries of kRoomStride bytes,
+// int min xyz at +0x8 and max xyz at +0x14.
+constexpr uint32_t kRoomCount = 80, kRoomStride = 0x30, kRoomMin = 0x08, kRoomMax = 0x14;
+// Address of a room's entry: 0 for a room id outside the table or before the table is loaded.
+uint32_t roomEntry(int room);
+// Bounds of a room as floats; false for a room id outside the table or a room without a sane box.
+bool roomBounds(int room, float lo[3], float hi[3]);
 // Room (index into the room table lbl_804D8170: the index the game's room visibility, room
 // objects and actor room bytes use) whose bounds contain a world position, -1 if none.
 int roomAt(const float world[3]);

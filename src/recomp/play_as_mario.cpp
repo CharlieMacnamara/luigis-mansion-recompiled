@@ -30,6 +30,7 @@
 #include "port/install.h"
 #include "port/settings.h"
 #include "recomp/coop.h"
+#include "recomp/env.h"
 #include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/rarc.h"
@@ -53,10 +54,6 @@ namespace {
 constexpr u32 kEntrySize = 0x34, kNumModels = 0x106;
 constexpr u32 kTxpMatA = 4, kTxpMatB = 6;  // materials Luigi's .txp channels write
 
-bool envFlag(const char* n) {
-    const char* v = std::getenv(n);
-    return v && *v && *v != '0';
-}
 bool marioOn() {
     static const bool sEnv = envFlag("LM_PLAY_AS_MARIO");
     return sEnv || port::settings().unused2.playAsMario;

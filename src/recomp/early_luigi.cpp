@@ -26,6 +26,8 @@
 // bind pose and are left alone. Docs: docs/UNUSED_CONTENT.md ("Early Luigi model").
 #include "port/install.h"
 #include "port/settings.h"
+#include "recomp/env.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/rarc.h"
 #include "recomp/runtime.h"
@@ -48,21 +50,14 @@ constexpr u32 kNumModels = 0x106;
 constexpr u32 kCopyBase = 0x81F00000, kCopyEnd = 0x81FF0000;
 u32 sNext = kCopyBase;
 
-bool envFlag() {
-    static const bool sEnv = [] {
-        const char* v = std::getenv("LM_EARLY_LUIGI");
-        return v && *v && *v != '0';
-    }();
-    return sEnv;
-}
-
 bool enabled() {
-    return envFlag() || port::settings().enhancements.earlyLuigi;
+    static const bool sEnv = envFlag("LM_EARLY_LUIGI");
+    return sEnv || port::settings().enhancements.earlyLuigi;
 }
 
-bool inMem1(u32 a) { return a >= 0x80000000u && a < 0x81800000u; }
-// MEM1 or the host-backed area above it where model copies live (early/Mario copies).
-bool inGuest(u32 a) { return a >= 0x80000000u && a < 0x81FF0000u; }
+// MEM1, the host-backed objects above it, or the early model copies this file made
+// (kCopyBase..kCopyEnd; guest_util.h owns the rest of the memory model).
+bool inGuest(u32 a) { return gu::inHostObjects(a) || (a >= kCopyBase && a < kCopyEnd); }
 
 u16 be16(const u8* p) { return u16(p[0] << 8 | p[1]); }
 u32 be32(const u8* p) { return u32(p[0]) << 24 | u32(p[1]) << 16 | u32(p[2]) << 8 | p[3]; }
@@ -277,7 +272,7 @@ void earlyLuigiModelLoaded(Ctx& c, u32 entry) {
     if (!enabled() || entry < kModelRegistry || entry >= kModelRegistry + kEntrySize * kNumModels) return;
     if ((entry - kModelRegistry) % kEntrySize) return;
     const u32 mdl = rd32(entry + 8);
-    if (const u32 e = earlyFor(c, mdl, inMem1(rd32(entry)) ? gstr(rd32(entry)) : "model")) wr32(entry + 8, e);
+    if (const u32 e = earlyFor(c, mdl, gu::inMem1(rd32(entry)) ? gstr(rd32(entry)) : "model")) wr32(entry + 8, e);
 }
 
 }  // namespace recomp

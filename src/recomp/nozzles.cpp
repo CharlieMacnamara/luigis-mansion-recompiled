@@ -12,6 +12,7 @@
 // Fire, ice and the vacuum keep `vhead`, the flashlight `wplight`. Docs: docs/UNUSED_CONTENT.md.
 #include "port/install.h"
 #include "port/settings.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/runtime.h"
 #include "recomp/version.h"
@@ -35,18 +36,15 @@ bool enabled() {
     return sEnv || port::settings().enhancements.airWaterNozzles;
 }
 
-bool inMem1(u32 a) { return a >= 0x80000000u && a < 0x81800000u; }
-
-// Character models: type table lbl_8033B590 (0x1C per type, +0 = model index) and model
+// Character models: type table lbl_8033B590 (guest_util.h: +0 = model index) and model
 // registry lbl_8034E46C (0x34 per model: +0 file name, +8 loaded .mdl, +0x30 load state).
 // The game loads a model when a map needs it (fn_8006227C at map setup; per-event models via
 // fn_800620F4 from the event code, JmpMessage). wpwater/wpair are never needed, so their
 // entries stay empty and re-typing the nozzle to them would leave it without a model.
 // Both releases (European fn_800B36B8/fn_800B9064 are identical; VA() maps the tables).
-#define kTypeTable VA(0x8033B590)
 #define kModelRegistry VA(0x8034E46C)
 
-u32 modelEntry(u32 type) { return kModelRegistry + 0x34 * rd32(kTypeTable + 0x1C * type); }
+u32 modelEntry(u32 type) { return kModelRegistry + 0x34 * rd32(gu::typeEntry(type) + gu::kTypeModel); }
 
 // True once the type's model is resident; otherwise starts the game's own async load
 // (fn_800620F4: disc read into the map's model heap, then the same setup as the map loader).
@@ -57,7 +55,7 @@ bool modelReady(Ctx& c, u32 type) {
     if (rd32(e + 0x30) == 0) {
         static const u32 sLoad = guestSymbol("fn_800620F4__Fi");
         const Ctx saved = c;
-        guestCall(c, sLoad, rd32(kTypeTable + 0x1C * type));
+        guestCall(c, sLoad, rd32(gu::typeEntry(type) + gu::kTypeModel));
         c = saved;
         log("[nozzle] loading %s", gstr(rd32(e)));
     }
@@ -69,10 +67,10 @@ bool modelReady(Ctx& c, u32 type) {
 // Luigi's Poltergust mode selector (once per Luigi update).
 HLE(fn_800B36B8) {
     const u32 luigi = c.r[3];
-    const u32 nozzle = inMem1(luigi) ? rd32(luigi + kNozzle) : 0;
+    const u32 nozzle = gu::inMem1(luigi) ? rd32(luigi + kNozzle) : 0;
     // Luigi's own type 1/0xB3 uses its 0xB5.. nozzle set, which has no air/water models.
-    const u32 self = inMem1(luigi) ? rd32(luigi + kCharType) : 0;
-    if (!inMem1(nozzle) || self == 1 || self == 0xB3) {
+    const u32 self = gu::inMem1(luigi) ? rd32(luigi + kCharType) : 0;
+    if (!gu::inMem1(nozzle) || self == 1 || self == 0xB3) {
         callOriginal(c, "fn_800B36B8");
         return;
     }

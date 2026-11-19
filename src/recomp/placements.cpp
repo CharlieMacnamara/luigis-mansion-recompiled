@@ -23,6 +23,7 @@
 // chosen by the port with rewards modelled on the retail ones.
 #include "port/install.h"
 #include "port/settings.h"
+#include "recomp/env.h"
 #include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/rarc.h"
@@ -48,10 +49,6 @@ void put32(u8* p, u32 v) {
     for (int i = 0; i < 4; i++) p[i] = u8(v >> (24 - 8 * i));
 }
 
-bool envFlag(const char* n) {
-    const char* v = std::getenv(n);
-    return v && *v && *v != '0';
-}
 // Both releases: the map archives are the running disc's (the European tables have other byte
 // layouts but the same rows; fields are found by name), the tables are reached through VA().
 bool us() { return true; }

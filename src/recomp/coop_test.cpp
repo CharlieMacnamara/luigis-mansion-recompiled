@@ -3,6 +3,7 @@
 // docs/UNUSED_CONTENT.md (2-player mode, test aids).
 #include "recomp/coop.h"
 #include "recomp/coop_test.h"
+#include "recomp/env.h"
 
 #include "recomp/guest_util.h"
 #include "recomp/hle.h"
@@ -21,11 +22,6 @@
 
 namespace recomp::cooptest {
 namespace {
-
-int envInt(const char* name, int def) {
-    const char* v = std::getenv(name);
-    return v && *v ? std::atoi(v) : def;
-}
 
 #define kTypeTable VA(0x8033B590)  // character types, 0x1C each: +0x18 name
 #define kActorSlots VA(0x803D48A0)  // live characters

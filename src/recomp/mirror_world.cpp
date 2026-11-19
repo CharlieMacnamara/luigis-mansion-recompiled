@@ -28,7 +28,8 @@ bool usGame() { return ver::usa(); }
 // European code, with the USA names of its functions:
 //   fn_80029A74 (map init)     sign variable (0x804C5A10) = flag ? -1 : +1
 //   fn_80029DD4, fn_8002A01C   map draw: fn_80015BDC(view x Scale(-1, 1, 1), colour) instead of
-//                              fn_80015BDC(view, colour) (view = lbl_803A3820 + 0x18C), then a new
+//                              fn_80015BDC(view, colour) (view = the camera's view matrix,
+//                              gu::viewMatrix()), then a new
 //                              byte (0x804C5901) = 1 until the end of the draw, which makes the
 //                              cull-mode setter fn_8001D894 take its mirrored row too. (The USA
 //                              lbl_804D8230 selects the same row but is also read by the model
@@ -41,7 +42,6 @@ bool usGame() { return ver::usa(); }
 //                              (USA game: instruction patch 60 + the fn_80164F58 stub hook)
 // On the USA game the sign is hm::mirrorActive() at the time of use (the European one is fixed
 // when the map is set up; both agree except right after mirror world is switched).
-constexpr u32 kMapView = 0x803A3820 + 0x18C;   // the map's view matrix (Mtx 3x4)
 constexpr u32 kCullMirror = 0x804D8230;        // byte: fn_8001D894 takes the mirrored cull row
 constexpr u32 kMapIcon = 0x804D833C;           // -> the icon object Luigi's map focus follows
 constexpr u32 kPatchMapEffect = 60;           // hooks.txt patch: bl fn_80164F58 at 0x8002B034
@@ -94,11 +94,11 @@ constexpr u32 kPalMapSign = 0x804C5A10;
 }  // namespace
 
 void mapViewMatrix(Ctx& c) {
-    if (!sMapDraw || c.r[3] != kMapView || !ver::usa()) return;
+    if (!sMapDraw || c.r[3] != gu::viewMatrix() || !ver::usa()) return;
     const u32 dst = scratch();
     if (!dst) return;
     for (u32 i = 0; i < 12; i++) {
-        const u32 v = rd32(kMapView + 4 * i);
+        const u32 v = rd32(gu::viewMatrix() + 4 * i);
         wr32(dst + 4 * i, (i % 4 == 0) ? v ^ 0x80000000u : v);  // column 0 (x) negated: view x Scale(-1,1,1)
     }
     c.r[3] = dst;

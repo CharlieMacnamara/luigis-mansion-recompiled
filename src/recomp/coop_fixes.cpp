@@ -3,6 +3,7 @@
 #include "recomp/coop.h"
 #include "recomp/coop_test.h"
 
+#include "recomp/env.h"
 #include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/mirror_world.h"
@@ -21,10 +22,6 @@
 namespace recomp::coop {
 namespace {
 
-bool envFlag(const char* name) {
-    const char* v = std::getenv(name);
-    return v && *v && *v != '0';
-}
 // LM_COOP_BISECT=<hex mask> (test aid): turns single improvements off. 1 event hold, 2 follow,
 // 10 event hold without the hide bits, 20 without keeping player 2 at player 1, 40 shared progress,
 // 4 player 2 camera, 8 view layout, 80 the player an object deals with, 100 player 2's suction of

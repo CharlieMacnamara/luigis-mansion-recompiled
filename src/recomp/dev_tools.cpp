@@ -12,6 +12,7 @@
 #include "recomp/version.h"
 #include "recomp/room_swap.h"
 #include "recomp/coop.h"
+#include "recomp/env.h"
 #include "recomp/ui_scale.h"
 #include "recomp/unused2.h"
 #include "recomp/silly_world.h"
@@ -120,11 +121,6 @@ struct ReportLine {
 std::vector<ReportLine> sReportBuild, sReportShown;
 
 bool sInfoOverlay = std::getenv("LM_DEV_INFO") != nullptr;  // F3; LM_DEV_INFO=1 starts with it on
-
-int envInt(const char* name, int def) {
-    const char* v = std::getenv(name);
-    return v && *v ? std::atoi(v) : def;
-}
 
 }  // namespace
 
