@@ -1104,6 +1104,8 @@ void checkWorker(bool manual) {
         }
         if (err.empty() && !found) err = "No published release was found.";
     }
+    // Read before sM: the settings lock is never taken while sM is held.
+    const bool skipped = port::skippedVersion() == best.info.tag;
     std::lock_guard lk(sM);
     sBusy = false;
     sState.manual = manual;
@@ -1129,7 +1131,6 @@ void checkWorker(bool manual) {
     sState.message.clear();
     if (best.info.assetName.empty())
         sState.message = "This release has no package for this system; use the download page.";
-    const bool skipped = port::settings().updates.skipVersion == best.info.tag;
     ulog("update available: %s%s", best.info.tag.c_str(), skipped ? " (skipped by the player)" : "");
 }
 
@@ -1701,12 +1702,14 @@ void installAndRestart() {
 }
 
 bool shouldNotify() {
+    // Read before sM: the settings lock is never taken while sM is held.
+    const std::string skipped = port::skippedVersion();
     std::lock_guard lk(sM);
     if (sLater) return false;
     if (sState.phase != Phase::Available && sState.phase != Phase::Downloading && sState.phase != Phase::Verifying &&
         sState.phase != Phase::Extracting && sState.phase != Phase::Ready)
         return false;
-    return sState.manual || port::settings().updates.skipVersion != sState.info.tag;
+    return sState.manual || skipped != sState.info.tag;
 }
 
 void skipThisVersion() {
@@ -1718,8 +1721,7 @@ void skipThisVersion() {
     }
     if (tag.empty()) return;
     ulog("player skipped %s", tag.c_str());
-    port::settings().updates.skipVersion = tag;
-    port::saveSettings();
+    port::setSkippedVersion(tag);  // same lock as the save: never assigned while it is serialised
 }
 
 void later() {

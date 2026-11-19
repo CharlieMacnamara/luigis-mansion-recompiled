@@ -35,6 +35,12 @@
 #include <cstring>
 #include <vector>
 
+namespace recomp::gx {
+// hle_gx.cpp: LM_ACCURACY_AB (test aid) is in its "everything off" phase this frame, so the
+// display copy filter pass is skipped whatever the setting says.
+bool displayCopyFilterOff();
+}  // namespace recomp::gx
+
 namespace recomp::crt {
 namespace {
 
@@ -987,7 +993,7 @@ void update() {
     const float here = float(dc.vfilter[2] + dc.vfilter[3] + dc.vfilter[4]) / 64.0f;
     const float below = float(dc.vfilter[5] + dc.vfilter[6]) / 64.0f;
     const float gamma = dc.gamma == 1 ? 1.7f : dc.gamma == 2 ? 2.2f : 1.0f;
-    const bool filter = port::settings().rendering.displayCopyFilter &&
+    const bool filter = !recomp::gx::displayCopyFilterOff() && port::settings().rendering.displayCopyFilter &&
                         (above != 0.0f || below != 0.0f || here != 1.0f || gamma != 1.0f);
     const float dcopy[4] = {above, here, below, 0.0f};
     const float dcopy2[4] = {gamma, float(dc.efbHeight), 0.0f, 0.0f};

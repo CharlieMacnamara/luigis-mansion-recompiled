@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -17,6 +18,13 @@ namespace port {
 namespace {
 
 Settings sSettings;
+
+// One owner for settings.ini: saveSettings() runs on the host thread (menu.cpp), the guest thread
+// (hle_audio.cpp adoptGameMode) and the update worker (update.cpp install), and two concurrent
+// saves interleaved on settings.ini.tmp and could fall back to writing the file in place at the
+// same time. The same lock also covers updates.skipVersion, the one setting that is not a plain
+// value: a save serialises it while "Skip this version" may be assigning it (update.cpp).
+std::mutex sSaveMutex;
 
 std::vector<SettingsExtension>& extensions() {
     static std::vector<SettingsExtension> sExtensions;
@@ -302,6 +310,7 @@ std::vector<Field> fields() {
 }
 
 void writeSettings(std::ostream& out);
+void saveSettingsLocked();  // the write itself; the caller holds sSaveMutex
 
 template <typename T>
 void clampTo(T& v, T lo, T hi) {
@@ -492,13 +501,18 @@ void loadSettings() {
 }
 
 void resetSettingsToDefaults() {
+    // Under the save lock as well: this assigns every field, updates.skipVersion included, and
+    // must not do so while a save elsewhere is serialising the struct.
+    std::lock_guard lk(sSaveMutex);
     sSettings = Settings{};
     for (auto& ext : extensions()) ext.reset();
     sanitize();
-    saveSettings();
+    saveSettingsLocked();
 }
 
-void saveSettings() {
+namespace {
+// The write itself, for the callers that already hold sSaveMutex.
+void saveSettingsLocked() {
     // Written to a temporary file and renamed over settings.ini, so a crash or power loss while
     // saving never leaves a truncated file (which would reset every setting on the next launch).
     const std::filesystem::path path = settingsFile(), tmp = std::filesystem::path(path) += ".tmp";
@@ -521,6 +535,23 @@ void saveSettings() {
         std::ofstream out(path, std::ios::trunc);
         if (out) writeSettings(out);
     }
+}
+}  // namespace
+
+void saveSettings() {
+    std::lock_guard lk(sSaveMutex);
+    saveSettingsLocked();
+}
+
+void setSkippedVersion(const std::string& version) {
+    std::lock_guard lk(sSaveMutex);
+    sSettings.updates.skipVersion = version;
+    saveSettingsLocked();
+}
+
+std::string skippedVersion() {
+    std::lock_guard lk(sSaveMutex);
+    return sSettings.updates.skipVersion;
 }
 
 namespace {

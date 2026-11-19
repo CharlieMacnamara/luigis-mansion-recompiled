@@ -495,7 +495,7 @@ void updatesSection() {
         ImGui::TextWrapped("%s", st.message.c_str());
     }
     if (!offer) return;
-    if (!st.manual && u.skipVersion == st.info.tag) {
+    if (!st.manual && port::skippedVersion() == st.info.tag) {
         ImGui::TextDisabled("Version %s is available; you chose to skip it ('Check for updates' shows it again).",
                             st.info.tag.c_str());
         return;

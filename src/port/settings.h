@@ -377,7 +377,16 @@ struct Settings {
 
 Settings& settings();
 void loadSettings();
+// Writes settings.ini for every caller: the host thread (menu.cpp), the guest thread
+// (hle_audio.cpp adoptGameMode) and the update worker (update.cpp install). One lock serialises
+// them, so two saves never interleave on settings.ini.tmp and updates.skipVersion is never
+// serialised while it is being assigned. A caller that finds a save running waits for it and then
+// writes the whole file (same path, same temp-file fallback, same contents as before).
 void saveSettings();
+// updates.skip_version, under the same lock and saved with it, for the updater's "Skip this
+// version" (update.cpp); `skippedVersion()` is how every other thread may read the tag.
+void setSkippedVersion(const std::string& version);
+std::string skippedVersion();
 // Every setting (the table and all extensions, e.g. controller bindings) back to its first-install
 // default, then saved.
 void resetSettingsToDefaults();
