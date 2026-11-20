@@ -202,13 +202,17 @@ Issue #17: after a fatal error in play the player could no longer start the game
 in the program helped. Now (`src/port/recovery.cpp`):
 
 - **Run state.** Each run writes `last_run_state.ini`: `starting` at once, `running` after 600
-  game frames (`frame.cpp`), `exited` on a clean quit, `crashed` from the crash handler with the
-  error text (Aurora `FATAL` or the recompiler's `fatal()`, else the exception) and the phase
-  (`startup` or `play`).
+  game frames (`frame.cpp`), `exited` on a clean quit or a restart, `crashed` from the crash
+  handler with the error text (Aurora `FATAL` or the recompiler's `fatal()`, else the exception)
+  and the phase (`startup` or `play`). A restart (update install, a data-folder move, another
+  disc or version) writes `exited` before it replaces the process, so a run that ended on purpose
+  is not offered the recovery prompt at the next start.
 - **Prompt.** After a crash (start-up or play), or after two starts in a row that never reached
   `running` (killed or hung), the next start shows a dialog before anything else loads, with the
-  last error: **Start normally** (default), **Reset settings** (settings.ini kept as
-  `settings.ini.bak-<time>`, then the defaults), **Rebuild game data** (LuigisMansionRecomp only:
+  last error: **Start normally** (default), **Reset settings** (`settings.ini` is first copied to
+  `settings.ini.bak-<time>` and the copy's size checked; the reset is refused, with the reason, if
+  that backup cannot be made in full, so the old file is never the only copy; then the
+  defaults replace it), **Rebuild game data** (LuigisMansionRecomp only:
   deletes `game/`, `hidden_mansion/` and the pipeline/shader caches, so setup recompiles the
   module and rebuilds the overlay) and **Put saves aside** (each `<region>/Card A|B` folder is moved
   to `Card A (put aside <time>)`; nothing is deleted). It appears again after each crash.
@@ -228,6 +232,11 @@ in the program helped. Now (`src/port/recovery.cpp`):
   The dev build lmrecomp keeps its console.
 - **Damaged settings.ini.** One with binary data (NUL bytes) is moved to `settings.ini.corrupt`
   and the defaults are used. Bad values in a text file were already clamped and unknown keys ignored.
+- **Settings writes.** `settings.ini` is never written in place: the whole file goes to
+  `settings.ini.tmp`, which is then renamed over it (`saveSettingsLocked`, `src/port/settings.cpp`).
+  A failed write drops the incomplete `.tmp`; a failed rename (full or read-only disk, the file held
+  open) leaves `settings.ini` exactly as it was and keeps the complete `.tmp`, which the next save
+  rewrites. Neither a crash mid-save nor a failed save can empty the file.
 - The GX FIFO itself no longer stops on malformed data (docs/RENDERING.md "Malformed FIFO data").
 - **Hung starts** (issue #14): the hang watchdog (`crash_handler.cpp`, always on) logs
   `[hang] ... (<phase>)` to stderr and `last_run.log` when the main thread makes no progress for
@@ -286,8 +295,13 @@ clicks: nothing is downloaded or replaced on its own.
    renamed to `<name>.old` (Windows cannot overwrite a running exe or a loaded DLL, but can rename
    them), then the new one is moved in; any failure moves everything back. Linux deletes the `.old`
    files at once and sets the executable bits of the program, launcher, clang and ld.lld; Windows
-   lists them in `<install>/update-cleanup.txt` and the next start deletes them (retrying for 10 s
-   while the old process exits). `upd` is removed right after the move (a leftover one, or an old `update.tmp`, e.g.
+   journals them in `<install>/update-cleanup.txt` and the next start deletes them (retrying for
+   10 s while the old process exits). The file is a journal, not a list: each `<name>.old` is
+   written to it before the file is renamed aside, and a `#complete` line is added once every file
+   of the package is in place. Without that marker (the install was interrupted between two
+   renames) the next start puts each `.old` back where its place is empty, so an interrupted
+   install leaves no file of the old version missing and every file the new package already
+   replaced stays the new one. `upd` is removed right after the move (a leftover one, or an old `update.tmp`, e.g.
    from a cancelled or failed run, at the next start). Then settings are saved and the program
    restarts with the same arguments: Windows starts the exe at its original path and exits; Linux
    `execv`s the installed file in place of the running process (same PID, so the launcher script
@@ -523,8 +537,10 @@ about 1 MiB to spare (largest free block 0xDBF30-0xEA290 at that point).
 
 Safety nets (logged as `ERROR`): a failed game heap allocation (`alloc__10JKRExpHeapFUli` hook,
 tags.cpp; `LM_HEAP_LOG=1` logs every allocation and free with the heap's free total and largest
-block), a DVD read or the loaders' Yay0 decompression (`fn_800071D0`) aimed at low memory or
-outside guest memory is refused (hle_dvd.cpp), and the OS globals the game reads at run time (bus
+block), a DVD read, the loaders' Yay0 decompression (`fn_800071D0`) or a memory-card read/write
+(`CARDRead`/`CARDWrite`) aimed at low memory or outside guest memory is refused (`gu::destOk`,
+`src/recomp/guest_util.h`: one check for `DVDReadPrio`, `DVDReadAsyncPrio`, both card transfers and
+the decompression), and the OS globals the game reads at run time (bus
 and core clock, memory size, TV format) are checked every frame and restored (`verifyLowMemory`).
 `LM_ALARM_LOG=1` logs every OS alarm (signed ticks, delay, `past` / `periodic`); `LM_WATCH=80000000,100` shows any store to
 the OS globals after `OSInit`.

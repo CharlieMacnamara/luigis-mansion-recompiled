@@ -1,4 +1,4 @@
-# Build-time recompiler (plan)
+# Build-time recompiler
 
 Our own tool translates the user's own `main.dol` (GLME01) into C++ at build time.
 Generated code lives in `build/` and is never committed.
@@ -16,7 +16,8 @@ Generated code lives in `build/` and is never committed.
 3. **HLE SDK**: every function in the Dolphin SDK TUs is not recompiled; a host
    implementation marshals guest pointers/structs to Aurora (GX, VI, PAD), our
    existing OS/thread/message/VI/frame-driver layers, DVD reads into guest memory,
-   AR/ARQ, CARD. Audio (DSP/AI) is silent at first.
+   AR/ARQ, CARD. Audio (DSP/AI) is an HLE stand-in for the microcode plus a host mixer
+   (docs/AUDIO.md).
 4. **Enhancements** as hooks on recompiled functions: frame interpolation,
    widescreen/resolution, PAL Hidden Mansion behaviour.
 
@@ -26,16 +27,10 @@ and indexed forms, lmw/stmw, single/double FP, frsqrte, fctiwz, paired singles:
 psq_l/psq_st, ps_add/sub/mul/madd/msub/nmadd/nmsub/muls0/1/madds0/1/sum0/merge*/
 neg/res/rsqrte/cmpo0, plus supervisor ops only inside SDK code that is HLE'd).
 
-## Status (2026-10-07)
+## Status
 
-The recompiled build (`lmrecomp`) runs the retail game: boot → title → main menu →
-opening cutscene → gameplay in the mansion, at full speed (30 Hz logic, ~0.26 CPU
-cores in the foyer). Memory card saves work (GCI folders, Dolphin-compatible).
-Audio is silent pending a JAudio DSP replacement.
-
-Playing: build with `tools/build.ps1 -Target lmrecomp` and run
-`build/windows-clang/lmrecomp.exe` with `orig/GLME01.iso` present (or `--disc`).
-A GameCube controller (adapter) or SDL gamepad works through Aurora's PAD.
+The recompiled build is the shipped product: docs/SETUP.md (setup, module boundary),
+docs/AUDIO.md, docs/RENDERING.md, docs/MACOS.md, docs/LINUX.md.
 
 Runtime lessons:
 - Console timing assumptions matter: disc reads must take time (BootScene's heap

@@ -1170,12 +1170,13 @@ they hit on the next run.
 - **Several compile threads** (half the hardware threads, 1..8; `LM_PIPELINE_THREADS`). The
   shipped list compiles in about 3 s with 8 threads vs 13 s with one (warm driver cache).
 - **Shipped precache list** `data/pipelines.bin` (copied next to the exe, installed with it):
-  5453 pipeline configs (79 KB, zstd) recorded by an automated sweep. It holds Aurora's
-  config structs only (generated metadata, no game data). `aurora_pipeline_cache_seed` adds
-  them to the known set on every launch; Aurora's own `pipeline_cache.db` adds whatever this
-  PC used beyond it. The known set is compiled in the background from the **first frame**
-  (Aurora used to start before the application could add a list or set its accuracy flags),
-  in first-use order (title screen first).
+  4415 pipeline configs (78 KB, zstd; `python tools/pipelines/pipelines.py info
+  data/pipelines.bin` prints the shipped list's rows by type) recorded by an automated sweep. It
+  holds Aurora's config structs only (generated metadata, no game data).
+  `aurora_pipeline_cache_seed` adds them to the known set on every launch; Aurora's own
+  `pipeline_cache.db` adds whatever this PC used beyond it. The known set is compiled in the
+  background from the **first frame** (Aurora used to start before the application could add a
+  list or set its accuracy flags), in first-use order (title screen first).
 - **Setup compiles it with a progress bar** ("Compiling shaders", docs/SETUP.md), with a
   "Play now" button that leaves the rest to the background. On later launches whatever is
   missing (deleted cache, driver update invalidating Dawn's cache, new game version) compiles
@@ -1265,6 +1266,8 @@ an hour per release with 3 jobs; the machine's commit limit, not the GPU, caps t
 Both releases ran the set (the European game with `--exe build/pal/lmrecomp.exe --disc
 orig/GLMP01.iso`): 4456 configs (US) and 4242 (European game), 2903 from the US
 Enhanced-lighting rerun after Aurora 0031/0032; merged with the earlier list: 2148 -> 5453.
+The list sizes in this section name the list a run used, not the file shipped today: the list
+has grown with each sweep, and `pipelines.py info data/pipelines.bin` prints its current rows.
 
 Fresh-cache runs with `LM_PIPELINE_LOG=1` (US unless noted; new game -> foyer, walk/vacuum;
 MISS = pipelines a draw needed that were not precached; "ready" = `[precache] all N known
@@ -1351,7 +1354,8 @@ gaps from them.
   depth-only/caster, EFB format, blend, depth, cull, dst alpha).
 - New list: the canonical union of every config recorded on the development machine (all sweeps
   and test runs of both releases since the config version 15, the user's play sessions
-  `out/play1`/`play2`): 4333 configs; with the verification runs below merged in **4387** (78 KB). `LM_PIPELINE_EXPORT=<file>` writes the canonical
+  `out/play1`/`play2`): 4333 configs; with the verification runs below merged in **4387** (78 KB; the
+  file has grown since, `pipelines.py info data/pipelines.bin` prints its rows). `LM_PIPELINE_EXPORT=<file>` writes the canonical
   known set (with `LM_PRECACHE_WAIT=0 LM_PIPELINE_EXPORT_EXIT=1` on the first frame and exits):
   `pipelines.py build -o data/pipelines.bin <export>`.
 
@@ -1505,7 +1509,7 @@ random / page damage (recreated); shipped lists with 20 rows flipped (CRC), an i
 non-compiling row, a truncated file, and a format 1 list; startup kills: one with configs in
 flight (suspects recorded, no reset), then repeated kills at 3 s (reset after the first with
 nothing in flight and after the second, safe mode from the third, back to normal after a run
-that reached the running phase). The real list (2148 configs) has 0 rows rejected by the
+that reached the running phase). The real list of that date (2148 configs) has 0 rows rejected by the
 validator.
 
 Test aids: `LM_PIPELINE_LIST=<file>` (a damaged list), `LM_CACHE_DIR=<dir>`; the journal is

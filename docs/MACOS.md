@@ -96,9 +96,10 @@ official LLVM release for macOS arm64 (`LLVM-<ver>-macOS-ARM64`; Homebrew's clan
 `/System/Library` or `/usr/lib` or has an invalid signature, and it builds a test game module
 with the bundled clang/ld64.lld the way setup does and loads it.
 
-GitHub Actions (`.github/workflows/build.yml`) builds the three platforms on pushes to `main`,
-on `v*` tags, on pull requests and on demand (`gh workflow run build.yml --ref <branch>`; other
-branch pushes do not run it), and uploads one artifact per package, named like the file:
+GitHub Actions (`.github/workflows/build.yml`) builds the three platforms on `v*` tags and on
+demand (`gh workflow run build.yml --ref <branch>`) only: pushes to `main` and pull requests do
+not start it (Actions minutes; the workflow's `on:` block). It uploads one artifact per package,
+named like the file:
 `LuigisMansionRecompiled-<version>-windows-x64.zip`, `-linux-x86_64.tar.gz`,
 `-macos-arm64.tar.gz` (the updater's asset suffix). Windows uses the runner's LLVM; Linux and
 macOS the official LLVM 23.1.4 archives, checked against their sha256 (GitHub's digests of the
@@ -118,8 +119,8 @@ a toolchain from `LM_LLVM_DIR`, Homebrew or `PATH` is left alone).
 The owner releases from Windows with `tools/release_windows.ps1`; nobody has to build on a Mac:
 
 1. The release commit has to be on GitHub: the script compares `origin/<branch>` with `HEAD` and
-   offers to push (a push to `main` starts the build workflow, which then runs while Windows
-   and Linux build locally).
+   offers to push (the push itself builds nothing; the script starts a `workflow_dispatch` run of
+   `build.yml` for that commit, which then runs while Windows and Linux build locally).
 2. Windows zip (local build), Linux tar.gz (WSL, `tools/release_linux.sh`), as before.
 3. macOS: the script finds the `build.yml` run of that commit (`gh run list --workflow build.yml
    --commit <sha>`; none: starts one with `gh workflow run`), waits for it (one status line per

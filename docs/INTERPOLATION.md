@@ -1034,8 +1034,7 @@ LM_START_APPEAR=1`, Luigi walking with scripted stick input):
   move at most 12 units plus 1% of its distance on its own: a particle that died and one born
   elsewhere are never paired, they just disappear/appear. What is left is paired by (kind, source
   address) only where that is unambiguous. Pairing runs once per tape on the guest thread (about
-  0.6 ms including the copy bookkeeping). `LM_INTERP_PAIRING=source` uses only address pairing,
-  for comparison.
+  0.6 ms including the copy bookkeeping).
 - **Blending.** Position and normal matrices are split into rotation (quaternion, slerp) and an
   upper-triangular scale/shear part (Gram-Schmidt), so turning objects keep their shape and
   sheared matrices from non-uniformly scaled parents still blend. A pair is shown unblended
@@ -1357,7 +1356,6 @@ presented frame.
    - Not faded: draws sampling an EFB copy (the TEV reads a copy destination; screen effects that
      redraw the frame, the GBH screen, shadow receivers: fading a full-screen redraw of the frame
      darkened the whole picture on the lights-on frame), the shadow caster pass, 2D, and cut frames.
-   - `LM_INTERP_FADES=0|in|out` (test aid) turns them off or keeps one direction.
 2. **Fast particles pair by predicted position** (generic). For groups of many draws of one
    kind, each draw of a is expected where its own motion since its predecessor carries it (falls
    back to the group's common motion); candidates are limited and, for CPU-built particles,
@@ -1628,12 +1626,12 @@ captured frame per screen update; NVENC HEVC). Then:
    (majority). A value whose partner was drawn under another camera than its own camera's
    counterpart is placed under the blended camera of its own camera pair (or shown as captured on
    a cut), never blended across cameras (`crosscam` in the test-mode trace).
-3. **No redraw of vanished draws** (`LM_INTERP_FADES=out|all` restores it for tests): a vanished
-   draw disappears at the first in-between frame (at most one game frame early); a snapped spawn
-   (characters, blinks) is shown at once. Spawns still fade in by dithering.
+3. **No redraw of vanished draws**: a vanished draw disappears at the first in-between frame (at
+   most one game frame early); a snapped spawn (characters, blinks) is shown at once. Spawns still
+   fade in by dithering.
 4. **Swarms** pair mutual nearest neighbours only; the other particles are this frame's particles
    placed under the in-between camera, drawn fully, never dithered or redrawn from the previous
-   tape (`LM_INTERP_SWARM=old|any|fades` for A/B).
+   tape.
 5. Huge identical-draw groups use the range-scan pairing too (menus: tape close <= 3.5 ms).
 
 ### Results
@@ -1685,8 +1683,8 @@ Pacing alone (game log), foyer strafing at the user's settings:
 | before, idle machine | 120.0 fps | 10.1 / 14.2 | (no GPU times) |
 | after, idle machine | 116.1 fps | 9.2 / 9.3 | 0.39 / 0.89 |
 
-Test mode (`scenarios.sh`, 640x480 dumps, deterministic), vacuum scenario frames 2600-2700,
-`LM_INTERP_SWARM=old` vs the new swarm handling: dithered fades per in-between 29.5 / 20.3 -> 0.2 /
+Test mode (`scenarios.sh`, 640x480 dumps, deterministic), vacuum scenario frames 2600-2700, the
+swarm handling before and after: dithered fades per in-between 29.5 / 20.3 -> 0.2 /
 0.3; back-and-forth 73,490 -> 32,152 px (46,060 -> 4,722 without frame 2603, the vacuum switching
 the flashlight off); the miniature-picture frame 2685 (41,683 px) gone. With the fade-out redraw
 off the stray flashlight cone of frame 2603 is gone too (back-and-forth 27,430 -> 141 px).
