@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.25)
 project(lmport LANGUAGES C CXX VERSION 1.1.6)
 
+# Top-level CTestTestfile: aurora adds its tests in its own subdirectory, so without this ctest at
+# the build root reports "No tests were found" and passes (CI runs ctest --no-tests=error).
+include(CTest)
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +55,22 @@ if (NOT _stamped STREQUAL _patch_ids)
     file(WRITE ${_stamp} "${_patch_ids}")
 endif ()
 add_subdirectory(extern/aurora EXCLUDE_FROM_ALL)
+
+if (BUILD_TESTING)
+    # Aurora is added EXCLUDE_FROM_ALL, so none of its test executables is built by default and
+    # ctest would discover targets that do not exist. This aggregate builds them all; ctest then
+    # runs them from the top-level CTestTestfile (include(CTest) above).
+    set(_aurora_test_targets
+        io_tests input_tests pad_adapter_tests time_tests os_time_tests os_alloc_tests dvd_tests
+        gx_fifo_tests gx_texture_cache_tests texture_replacement_streaming_tests
+        render_worker_tests gfx_recording_tests)
+    add_custom_target(aurora_unit_tests)
+    foreach (_t IN LISTS _aurora_test_targets)
+        if (TARGET ${_t})
+            add_dependencies(aurora_unit_tests ${_t})
+        endif ()
+    endforeach ()
+endif ()
 
 
 # ---- Shared game/library compile environment -------------------------------

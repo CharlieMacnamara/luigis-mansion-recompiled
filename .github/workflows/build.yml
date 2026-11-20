@@ -3,6 +3,10 @@
 # involved: the lmrecomp dev build needs the user's main.dol and is skipped.
 # Packages are named like the release assets the in-game updater expects:
 #   LuigisMansionRecompiled-<version>-windows-x64.zip / -linux-x86_64.tar.gz / -macos-arm64.tar.gz
+#
+# The end-to-end playtest gate is tools/smoke.sh, run locally: it needs the user's installed
+# disc and a scratch XDG profile, so CI (which holds no game data) cannot run it. CI runs the
+# aurora unit tests instead (Linux job: ctest --no-tests=error).
 name: Build
 
 on:
@@ -103,6 +107,13 @@ jobs:
           ls -la llvm-bundle/bin
       - name: Build and package
         run: tools/package_linux.sh "$PWD/llvm-bundle/bin" "$PWD/out"
+      - name: Unit tests (aurora, no game data)
+        # The aggregate target is needed because aurora is added EXCLUDE_FROM_ALL. include(CTest)
+        # gives the build root a CTestTestfile; --no-tests=error catches an empty run.
+        # tools/smoke.sh is the local end-to-end gate and is not a CI step (no disc here).
+        run: |
+          cmake --build build/linux-clang --target aurora_unit_tests
+          ctest --test-dir build/linux-clang --no-tests=error --output-on-failure
       - name: Name
         run: |
           v=$(sed -nE 's/^project\(lmport .*VERSION ([0-9.]+)\)/\1/p' CMakeLists.txt)
