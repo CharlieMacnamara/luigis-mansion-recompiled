@@ -10,6 +10,8 @@ LLVM_BIN=${1:?usage: package_linux.sh <LLVM bin dir> [out dir]}
 OUT=${2:-$ROOT/out}
 NAME=LuigisMansionRecompiled-linux-x86_64
 BUILD=$ROOT/build/linux-clang
+VERSION=$(sed -n 's/^project(lmport .*VERSION \([0-9][0-9.]*\)).*/\1/p' "$ROOT/CMakeLists.txt" | head -1)
+[ -n "$VERSION" ] || { echo "no project version in CMakeLists.txt" >&2; exit 1; }
 
 [ -x "$LLVM_BIN/clang" ] && [ -e "$LLVM_BIN/ld.lld" ] || { echo "no clang/ld.lld in $LLVM_BIN" >&2; exit 1; }
 
@@ -20,6 +22,12 @@ cmake --build "$BUILD" --target LuigisMansionRecomp lm_libxml2_stub
 rm -rf "${OUT:?}/$NAME"
 mkdir -p "$OUT"
 cmake --install "$BUILD" --prefix "$OUT/$NAME" --strip
+
+# README.txt names the version in its title: stamp the project's in (the copy in packaging/
+# drifts) and fail if the package's does not carry it.
+sed -i -E "1s/^(Luigi's Mansion Recompiled) [0-9][0-9.]* - /\1 $VERSION - /" "$OUT/$NAME/README.txt"
+grep -qF "Luigi's Mansion Recompiled $VERSION - " "$OUT/$NAME/README.txt" ||
+    { echo "README.txt does not carry version $VERSION" >&2; exit 1; }
 
 # Sanity checks: what the package needs from the system.
 echo "== $NAME"

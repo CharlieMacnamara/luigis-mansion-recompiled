@@ -1,5 +1,5 @@
-Luigi's Mansion Recompiled - macOS (Apple silicon)
-==================================================
+Luigi's Mansion Recompiled 1.1.6 - macOS (Apple silicon)
+========================================================
 
 Discord: news, help and bug reports for all my projects: https://discord.gg/cM4chZtgh7
 

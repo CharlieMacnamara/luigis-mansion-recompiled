@@ -204,8 +204,23 @@ try {
     if (Test-Path $zip) { Remove-Item -Force $zip }
     cmake --install "build/$Preset" --prefix $stage
     if ($LASTEXITCODE) { throw "cmake --install failed" }
-    foreach ($f in @("LuigisMansionRecomp.exe", "pipelines.bin", "llvm\bin\clang.exe", "llvm\bin\lld-link.exe")) {
+    foreach ($f in @("LuigisMansionRecomp.exe", "pipelines.bin", "README.txt", "llvm\bin\clang.exe", "llvm\bin\lld-link.exe")) {
         if (-not (Test-Path (Join-Path $stage $f))) { throw "package is missing $f" }
+    }
+    # The DLLs come from a glob in CMakeLists.txt, so an empty set (or one without SDL3.dll)
+    # would pass the checks above and still not start.
+    $dlls = @(Get-ChildItem -File -Filter *.dll $stage | ForEach-Object { $_.Name })
+    if (-not $dlls.Count -or $dlls -notcontains "SDL3.dll") {
+        throw "package DLLs are [$($dlls -join ', ')], which does not include SDL3.dll"
+    }
+    # README.txt names the version in its title: stamp the project's in (the copy in packaging/
+    # drifts) and fail if the package's does not carry it.
+    $readme = Join-Path $stage "README.txt"
+    $text = [IO.File]::ReadAllText($readme)
+    $text = $text -replace "(?m)^(Luigi's Mansion Recompiled) [0-9][0-9.]* - ", ('$1 ' + $version + ' - ')
+    [IO.File]::WriteAllText($readme, $text, (New-Object Text.UTF8Encoding $false))
+    if (-not (Select-String -Path $readme -Pattern "Luigi's Mansion Recompiled $version - " -SimpleMatch -Quiet)) {
+        throw "package README.txt does not carry version $version"
     }
     Compress-Archive -Path $stage -DestinationPath $zip
     $assets = @(@{ File = $zip; Platform = "Windows 10/11, 64-bit, Direct3D 12" })
@@ -269,6 +284,19 @@ try {
     if ($notes.Contains("{{MAC_NOTE}}")) { $notes = $notes.Replace("{{MAC_NOTE}}", $macNote) }
     else { $linuxNote = $linuxNote + $macNote }
     $notes = $notes.Replace("{{DOWNLOAD_ROWS}}", ($rows -join "`n")).Replace("{{LINUX_NOTE}}", $linuxNote)
+    # Shipped text is the author's own work: no tool footer, no emoji, and no {{PLACEHOLDER}}
+    # left over. Checked on the filled-in text, before anything is written or published.
+    $bad = @()
+    $footer = @($notes -split "`n" | Where-Object { $_ -match 'Generated with' })
+    if ($footer.Count) { $bad += "tool footer '$($footer[0].Trim())'" }
+    $emoji = @([regex]::Matches($notes, '[\uD800-\uDBFF][\uDC00-\uDFFF]|[\u2600-\u27BF\uFE0F\u2B00-\u2BFF]') | ForEach-Object { $_.Value })
+    if ($emoji.Count) { $bad += "emoji '$($emoji -join ' ')'" }
+    $left = @([regex]::Matches($notes, '\{\{[^}]*\}\}') | ForEach-Object { $_.Value })
+    if ($left.Count) { $bad += "placeholder '$($left -join ' ')'" }
+    if ($bad.Count) {
+        Write-Host "$notesSrc cannot be published: $($bad -join '; ')" -ForegroundColor Red
+        throw "release notes $notesSrc are not publishable: $($bad -join '; ')"
+    }
     # Every release page starts with the Discord link (user request 2026-11-12).
     $discord = "**Discord:** news, help and bug reports for all my projects: https://discord.gg/cM4chZtgh7"
     if (-not $notes.Contains("discord.gg/")) { $notes = $discord + "`n`n" + $notes }
