@@ -176,13 +176,9 @@ HLE(PADRead) {
     const u32 motor = PADRead(st);
     controls::afterRead(st);  // dead zones, sensitivity; input test values
     logPad(st);
-    if (menu::isOpen()) {  // the overlay menu owns input while open
-        for (auto& s : st) {
-            const s8 err = s.err;
-            s = PADStatus{};
-            s.err = err;
-        }
-    }
+    // Applied before the menu gate below, which clears every port: scripted and test input must
+    // not put buttons back behind the menu's back, or an automated run diverges from a manual one
+    // at every menu.
     if (!port::options().inputScript.empty()) {
         applyScript(st);
         {  // LM_GHOST_HUNT test aid (LM_GHOST_HUNT_PLAYER=2: player 2 of the 2-player mode hunts, on port 2)
@@ -193,6 +189,13 @@ HLE(PADRead) {
         static u32 sLogged = 0;
         if (st[0].button && sLogged++ < 20)
             log("[pad] retrace %u frame %u: buttons %04X err %d", viRetraceCount(), skip::guestFrames(), st[0].button, st[0].err);
+    }
+    if (menu::isOpen()) {  // the overlay menu owns input while open
+        for (auto& s : st) {
+            const s8 err = s.err;
+            s = PADStatus{};
+            s.err = err;
+        }
     }
     skip::filterPad(st, PAD_MAX_CONTROLLERS);
     // 2-player co-op improvements: player 2's Game Boy Horror buttons do nothing, and player 2

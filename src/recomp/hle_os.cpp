@@ -3,6 +3,7 @@
 #include "port/install.h"
 #include "port/settings.h"
 #include "recomp/efb_copy.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/runtime.h"
 #include "recomp/sched.h"
@@ -293,8 +294,20 @@ bool traceMq() {
 HLE(OSSendMessage) {
     const u32 mq = c.r[3], msg = c.r[4], flags = c.r[5];
     if (traceMq() && mq != 0x803A3608) log("[mq] send %08X msg %08X flags %u (lr %08X) used %u", mq, msg, flags, c.lr, rd32(mq + 0x1C));
+    const u32 count = rd32(mq + 0x14);
+    // A queue the guest never initialised has capacity 0: the SDK's answer to a send that cannot
+    // complete is FALSE (queue full), and the index below would divide by that capacity.
+    if (count == 0) {
+        static bool sLogged = false;
+        if (!sLogged) {
+            sLogged = true;
+            log("[mq] OSSendMessage on queue %08X with capacity 0 (never initialised?): queue full", mq);
+        }
+        c.r[3] = 0;
+        return;
+    }
     for (;;) {
-        const u32 count = rd32(mq + 0x14), used = rd32(mq + 0x1C);
+        const u32 used = rd32(mq + 0x1C);
         if (used < count) break;
         if (!(flags & 1)) {
             c.r[3] = 0;
@@ -302,7 +315,7 @@ HLE(OSSendMessage) {
         }
         sched::sleepOn(mq);
     }
-    const u32 count = rd32(mq + 0x14), first = rd32(mq + 0x18), used = rd32(mq + 0x1C);
+    const u32 first = rd32(mq + 0x18), used = rd32(mq + 0x1C);
     wr32(rd32(mq + 0x10) + ((first + used) % count) * 4, msg);
     wr32(mq + 0x1C, used + 1);
     sched::wakeup(mq + 8);
@@ -311,15 +324,24 @@ HLE(OSSendMessage) {
 
 HLE(OSJamMessage) {
     const u32 mq = c.r[3], msg = c.r[4], flags = c.r[5];
+    const u32 count = rd32(mq + 0x14);
+    if (count == 0) {  // as OSSendMessage: FALSE (queue full) instead of the % below dividing by 0
+        static bool sLogged = false;
+        if (!sLogged) {
+            sLogged = true;
+            log("[mq] OSJamMessage on queue %08X with capacity 0 (never initialised?): queue full", mq);
+        }
+        c.r[3] = 0;
+        return;
+    }
     for (;;) {
-        if (rd32(mq + 0x1C) < rd32(mq + 0x14)) break;
+        if (rd32(mq + 0x1C) < count) break;
         if (!(flags & 1)) {
             c.r[3] = 0;
             return;
         }
         sched::sleepOn(mq);
     }
-    const u32 count = rd32(mq + 0x14);
     const u32 first = (rd32(mq + 0x18) + count - 1) % count;
     wr32(rd32(mq + 0x10) + first * 4, msg);
     wr32(mq + 0x18, first);
@@ -427,13 +449,38 @@ HLE(DCZeroRange) { std::memset(hostp(c.r[3] & ~31u), 0, (c.r[4] + 31) & ~31u); }
 HLE(LCEnable) {}
 HLE(LCDisable) {}
 HLE(LCQueueWait) {}
+
+namespace {
+// A buffer an LC block transfer may touch: guest memory as gu::destOk (the DVD/CARD guard)
+// defines it, or the locked cache the guest names as 0xE0000000, which hostp() maps to the
+// window's first 16 KiB (ctx.h). Without this a failed allocation would move blocks over
+// whatever follows the null pointer.
+bool lcBufferOk(u32 buf, u32 size, const char* what, u32 lr) {
+    if (buf >= 0xE0000000u && u64(buf) + size <= 0xE0004000u) return true;
+    return gu::destOk(buf, size, what, lr);
+}
+
+// Blocks * 32 bytes, saturated: a wild block count must not wrap the multiplication into a small
+// transfer that passes the range check.
+u32 lcBytes(u32 blocks) {
+    const u64 bytes = u64(blocks ? blocks : 128) * 32;  // 0 = the whole 128-block transaction (OSCache.c)
+    return bytes > 0xFFFFFFFFu ? 0xFFFFFFFFu : u32(bytes);
+}
+}  // namespace
+
 HLE(LCLoadBlocks) {  // (lc dest, mem src, blocks)
-    const u32 n = c.r[5] ? c.r[5] : 128;
-    std::memmove(hostp(c.r[3]), hostp(c.r[4]), n * 32);
+    const u32 len = lcBytes(c.r[5]);
+    const bool dstOk = lcBufferOk(c.r[3], len, "LCLoadBlocks", c.lr);
+    const bool srcOk = lcBufferOk(c.r[4], len, "LCLoadBlocks", c.lr);
+    if (!dstOk || !srcOk) return;
+    std::memmove(hostp(c.r[3]), hostp(c.r[4]), len);
 }
 HLE(LCStoreBlocks) {  // (mem dest, lc src, blocks)
-    const u32 n = c.r[5] ? c.r[5] : 128;
-    std::memmove(hostp(c.r[3]), hostp(c.r[4]), n * 32);
+    const u32 len = lcBytes(c.r[5]);
+    const bool dstOk = lcBufferOk(c.r[3], len, "LCStoreBlocks", c.lr);
+    const bool srcOk = lcBufferOk(c.r[4], len, "LCStoreBlocks", c.lr);
+    if (!dstOk || !srcOk) return;
+    std::memmove(hostp(c.r[3]), hostp(c.r[4]), len);
 }
 
 // --- contexts / errors --------------------------------------------------------------
@@ -466,8 +513,11 @@ HLE(OSSetSoundMode) { sSoundMode = c.r[3]; }
 
 // --- EXI / serial (no devices attached; UART output goes to stdout) -----------------
 
+// No device is ever attached. EXIProbe says so with FALSE and EXIProbeEx has to agree: the SDK's
+// -1 means "no device" but reads as TRUE to callers that test the value, and 0 is also the SDK's
+// "no change" answer (OSExi.c), so nothing here claims a device exists.
 HLE(EXIProbe) { c.r[3] = 0; }
-HLE(EXIProbeEx) { c.r[3] = u32(-1); }
+HLE(EXIProbeEx) { c.r[3] = 0; }
 HLE(EXISelect) { c.r[3] = 0; }
 HLE(EXIDeselect) { c.r[3] = 0; }
 HLE(EXIImmEx) { c.r[3] = 0; }

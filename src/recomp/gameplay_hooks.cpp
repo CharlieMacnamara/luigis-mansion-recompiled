@@ -536,7 +536,9 @@ HLE(fn_800D1458) {
     callOriginal(c, "fn_800D1458");
     if (!current().noHeartDrops || !inHostObjects(self)) return;
     wr32(self + 0x238, gameplay::kNoHeal);
-    log("[gameplay] hearts disabled, but a heart item was set up (%08X): it heals nothing", self);
+    // Once per session: a room can hold several hearts, and one line already says the option
+    // failed to stop them.
+    GP_FIRST("hearts disabled, but a heart item was set up (%08X): it heals nothing", self);
 }
 
 }  // namespace recomp
