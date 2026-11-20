@@ -300,6 +300,10 @@ struct Tape {
     mutable std::vector<u8> textKind;  // per patch: 1 the same place in its box, 2 moved with the text layer, 3 on its own
     mutable std::vector<std::array<float, 2>> textD;  // per patch: its panel's text layer offset since pairedWith (layout)
     mutable std::shared_ptr<void> textCache;  // host: the text groups' blocks and panels, built at the first replay of the pair
+    // Host (replays only): per draw, the G of its shadow receivers (receiverG), built at the first
+    // replay of the tape and reused by every present that shows it (it depends only on this tape).
+    mutable std::vector<std::pair<u32, M34>> recvG;
+    mutable bool recvBuilt = false;
     u32 dumpOffset = ~0u;  // LM_INTERP_TEST: tape offset of the LM_FRAME_DUMP copy's target pointer
     u32 dumpFrame = 0;
     u32 gameFrame = 0;  // GXCopyDisp count + 1 when captured (LM_FRAME_DUMP / LM_INTERP_DRAWS numbering; logs)
@@ -533,7 +537,11 @@ u16 sampleView() {
 }
 std::vector<std::pair<u32, u32>> sLights;  // extra-light commands of the tape being captured
 std::vector<u64> sLightKeys;               // per extra light (in command order): its identity
-bool sOverflowLogged = false;
+// Over-size capture frames (endTape): dropped and counted per stats window, which reports them. A
+// drop is a guest-side event with no present of its own, so it belongs in the `[interp]` line
+// rather than in a log line that fired once per process.
+std::atomic<u32> sOverflowDropped{0};
+double sOverflowRate = 0;  // drops per second reported by the last stats window
 u32 sDumpAt = ~0u, sDumpFrame = 0;
 const void* sDumpPtr = nullptr;
 std::shared_ptr<Tape> sLastTape;  // the previous tape, for pairing
@@ -1769,8 +1777,7 @@ void endTape(u32 retraceCount) {
     auto tp = t0;
     const u32 vtxUs = usSince(tp);
     if (size + 4096 >= kCaptureSize) {  // the capture ran out of room: drop this frame
-        if (!sOverflowLogged) log("[interp] frame larger than %u MiB; dropped", kCaptureSize >> 20);
-        sOverflowLogged = true;
+        sOverflowDropped.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     auto tape = std::make_shared<Tape>();
@@ -2303,10 +2310,9 @@ namespace {
 // thin bar to its full height over 3-4 game frames; at 30 Hz its edges stepped 60 px per game frame
 // at 1080p while everything behind it moved smoothly), a panel sliding in. Its positions blend when
 // it is the same picture: every vertex's texture coordinates identical in both frames (a meter that
-// crops its texture, or one glyph paired with another, is not) and at least 48 units across in both
-// frames (text glyphs are smaller: letters appear and lines scroll at the game frame, as on the
-// console), every vertex moving by at most 96 units (a relayout jumps). Positions are s16 in the
-// game's 640x480 layout: the in-betweens move in whole layout units (4.5 px at 2160 lines).
+// crops its texture, or one glyph paired with another, is not) and slideBlendable holds for it.
+// Positions are s16 in the game's 640x480 layout: the in-betweens move in whole layout units
+// (4.5 px at 2160 lines).
 u32 s2DBlended = 0, s2DKept = 0;  // stats
 FILE* s2DLog = [] {
     const char* v = std::getenv("LM_2D_LOG");  // per blended picture: tape, alpha, key, bounds a / b / shown
@@ -2346,6 +2352,58 @@ void store2D(u8* p, u32 type, u32 frac, f32 v) {
     }
     }
 }
+
+// The layout x/y of a block drawn with a 2D position matrix (rows x and y of the 3x4 matrix in its
+// current slot at its GXBegin; identity when none was loaded in this game frame).
+struct Affine2D {
+    f32 m[6] = {1, 0, 0, 0, 1, 0};
+    void apply(const float in[2], float out[2]) const {
+        const float x = in[0], y = in[1];
+        out[0] = m[0] * x + m[1] * y + m[2], out[1] = m[3] * x + m[4] * y + m[5];
+    }
+    bool invert(const float in[2], float out[2], bool linear = false) const {
+        const float det = m[0] * m[4] - m[1] * m[3];
+        if (std::fabs(det) < 1e-8f) return false;
+        const float x = in[0] - (linear ? 0 : m[2]), y = in[1] - (linear ? 0 : m[5]);
+        out[0] = (m[4] * x - m[1] * y) / det, out[1] = (m[0] * y - m[3] * x) / det;
+        return true;
+    }
+};
+
+Affine2D blockMatrix(const Tape& t, const Patch& p) {
+    Affine2D a;
+    if (p.mtxPatch >= 0 && u32(p.mtxPatch) < t.patches.size()) {
+        const Patch& q = t.patches[p.mtxPatch];
+        if (q.kind == Kind::PosMtx && q.count == 12) {
+            a.m[0] = val(t, q, 0), a.m[1] = val(t, q, 1), a.m[2] = val(t, q, 3);
+            a.m[3] = val(t, q, 4), a.m[4] = val(t, q, 5), a.m[5] = val(t, q, 7);
+        }
+    }
+    return a;
+}
+
+// --- the 2D "slide or jump" rule, for lone 2D pictures and text-box panels alike ----------------------
+// Both paths draw the same kind of thing: a 2D vertex block whose layout animates between game
+// frames. One rule decides whether it is the same picture moving (blend) or another picture, a
+// relayout or a jump (drawn as captured): it is at least 48 layout units across in both game frames
+// (text glyphs are smaller: letters appear and lines scroll at the game frame, as on the console),
+// moved by at most 96 units, and it either changed size (the message window opening or closing, the
+// health heart pulsing) or moved the same way in the game frame before (a slide; a single jump such
+// as a menu cursor stays a jump). Moves up to 32 units blend without that evidence: the Game Boy
+// Horror rises 1-3 units per game frame as E. Gadd's call starts. `move` is the largest layout-space
+// displacement of a vertex (or of a panel rectangle's corner), `d` the picture's centre step, both
+// in the 640x480 layout units of docs/INTERPOLATION.md "Text boxes: 2D layout blending".
+constexpr float kSlideMinExtent = 48.0f;     // layout units across, in both game frames
+constexpr float kSlideMaxMove = 96.0f;       // a bigger move is a relayout
+constexpr float kSlideEvidenceMove = 32.0f;  // beyond this only a slide blends (same direction as before)
+constexpr float kSlideMinMove = 0.01f;       // below this the picture did not move
+
+bool slideBlendable(const float prevD[2], const float d[2], float move, bool sized, float extA, float extB) {
+    if (!(extA >= kSlideMinExtent && extB >= kSlideMinExtent) || !(move > kSlideMinMove) || move > kSlideMaxMove) return false;
+    if (sized || move <= kSlideEvidenceMove) return true;
+    const float pl = std::hypot(prevD[0], prevD[1]), dl = std::hypot(d[0], d[1]);
+    return std::isfinite(pl) && pl > 0.5f && prevD[0] * d[0] + prevD[1] * d[1] > 0.5f * pl * dl;
+}
 }  // namespace
 
 // Blends the positions of 2D block p (tape b) toward its partner q (tape a) into sReplay; false
@@ -2358,6 +2416,11 @@ bool blend2DLayout(const Tape& a, const Patch& q, s32 j, const Tape& b, const Pa
     const u32 csize = type == GX_F32 ? 4 : type >= GX_U16 ? 2 : 1;
     const u32 comps = std::min<u32>(p.source / csize, 3);
     if (comps < 2) return false;
+    // Measured in the layout space of b's own 2D matrix: the 48/96-unit rule is stated there, and
+    // b.vertStep then holds one kind of step for both 2D paths (a text panel's rectangle already is
+    // a layout rectangle). b's matrix takes a's vertices too, so the matrix's own motion is judged
+    // by the matrix's blend and is not counted twice here.
+    const Affine2D ab = blockMatrix(b, p);
     float lo[2][2] = {{1e30f, 1e30f}, {1e30f, 1e30f}}, hi[2][2] = {{-1e30f, -1e30f}, {-1e30f, -1e30f}};
     float move = 0;
     for (u32 v = 0; v < p.count; v++) {
@@ -2367,35 +2430,31 @@ bool blend2DLayout(const Tape& a, const Patch& q, s32 j, const Tape& b, const Pa
             s2DKept++;
             return false;
         }
+        float pa[2] = {0, 0}, pb[2] = {0, 0};
         for (u32 c = 0; c < comps; c++) {
             const f32 x = load2D(va + q.posOffset + c * csize, type, frac), y = load2D(vb + p.posOffset + c * csize, type, frac);
             if (!std::isfinite(x) || !std::isfinite(y)) return false;
-            move = std::max(move, std::fabs(x - y));
-            if (c < 2) {
-                lo[0][c] = std::min(lo[0][c], x), hi[0][c] = std::max(hi[0][c], x);
-                lo[1][c] = std::min(lo[1][c], y), hi[1][c] = std::max(hi[1][c], y);
-            }
+            if (c < 2) pa[c] = x, pb[c] = y;
+            else move = std::max(move, std::fabs(x - y));  // a third component is not in the layout
         }
+        float fa[2], fb[2];
+        ab.apply(pa, fa);
+        ab.apply(pb, fb);
+        move = std::max({move, std::fabs(fa[0] - fb[0]), std::fabs(fa[1] - fb[1])});
+        for (u32 c = 0; c < 2; c++) lo[0][c] = std::min(lo[0][c], fa[c]), hi[0][c] = std::max(hi[0][c], fa[c]);
+        for (u32 c = 0; c < 2; c++) lo[1][c] = std::min(lo[1][c], fb[c]), hi[1][c] = std::max(hi[1][c], fb[c]);
     }
     const float extA = std::max(hi[0][0] - lo[0][0], hi[0][1] - lo[0][1]), extB = std::max(hi[1][0] - lo[1][0], hi[1][1] - lo[1][1]);
-    if (!(extA >= 48.0f && extB >= 48.0f && move <= 96.0f)) {
-        s2DKept++;
-        return false;
-    }
-    // A picture that changes size animates (opening, closing, pulsing). One that only moves
-    // blends when it moved the same way in the game frame before (sliding in): a single jump to
-    // another place (a menu cursor, a relayout) stays a jump, as on the console.
+    // A picture that changes size animates (opening, closing, pulsing). One that only moves needs
+    // the slide evidence (slideBlendable).
     const float d[2] = {(lo[1][0] + hi[1][0] - lo[0][0] - hi[0][0]) * 0.5f, (lo[1][1] + hi[1][1] - lo[0][1] - hi[0][1]) * 0.5f};
     if (b.vertStep) b.vertStep[3 * i].store(d[0], std::memory_order_relaxed), b.vertStep[3 * i + 1].store(d[1], std::memory_order_relaxed);
     const bool sized = std::fabs((hi[1][0] - lo[1][0]) - (hi[0][0] - lo[0][0])) > 0.5f || std::fabs((hi[1][1] - lo[1][1]) - (hi[0][1] - lo[0][1])) > 0.5f;
-    if (!sized) {
-        const float pd[2] = {a.vertStep ? a.vertStep[3 * j].load(std::memory_order_relaxed) : std::nanf(""),
-                             a.vertStep ? a.vertStep[3 * j + 1].load(std::memory_order_relaxed) : std::nanf("")};
-        const float pl = std::hypot(pd[0], pd[1]), dl = std::hypot(d[0], d[1]);
-        if (!(std::isfinite(pl) && pl > 0.5f && pd[0] * d[0] + pd[1] * d[1] > 0.5f * pl * dl)) {
-            s2DKept++;
-            return false;
-        }
+    const float pd[2] = {a.vertStep ? a.vertStep[3 * j].load(std::memory_order_relaxed) : std::nanf(""),
+                         a.vertStep ? a.vertStep[3 * j + 1].load(std::memory_order_relaxed) : std::nanf("")};
+    if (!slideBlendable(pd, d, move, sized, extA, extB)) {
+        s2DKept++;
+        return false;
     }
     for (u32 v = 0; v < p.count; v++) {
         const u8* va = a.bytes.data() + q.offset + v * q.stride + q.posOffset;
@@ -2408,11 +2467,14 @@ bool blend2DLayout(const Tape& a, const Patch& q, s32 j, const Tape& b, const Pa
     }
     if (s2DLog) {
         float lo2[2] = {1e30f, 1e30f}, hi2[2] = {-1e30f, -1e30f};
-        for (u32 v = 0; v < p.count; v++)
-            for (u32 c = 0; c < 2; c++) {
-                const f32 o = load2D(sReplay.data() + p.offset + v * p.stride + p.posOffset + c * csize, type, frac);
-                lo2[c] = std::min(lo2[c], o), hi2[c] = std::max(hi2[c], o);
-            }
+        for (u32 v = 0; v < p.count; v++) {  // shown, in the same layout space as the bounds above
+            float in[2], shown[2];
+            for (u32 c = 0; c < 2; c++)
+                in[c] = load2D(sReplay.data() + p.offset + v * p.stride + p.posOffset + c * csize, type, frac);
+            ab.apply(in, shown);
+            lo2[0] = std::min(lo2[0], shown[0]), hi2[0] = std::max(hi2[0], shown[0]);
+            lo2[1] = std::min(lo2[1], shown[1]), hi2[1] = std::max(hi2[1], shown[1]);
+        }
         std::fprintf(s2DLog, "%llu %.3f %016llX a %.1f %.1f %.1f %.1f b %.1f %.1f %.1f %.1f shown %.1f %.1f %.1f %.1f site %08X f%u\n",
                      (unsigned long long)b.seq, alpha, (unsigned long long)p.key, lo[0][0], lo[0][1], hi[0][0], hi[0][1], lo[1][0],
                      lo[1][1], hi[1][0], hi[1][1], lo2[0], lo2[1], hi2[0], hi2[1], p.site, b.gameFrame);
@@ -2449,23 +2511,7 @@ FILE* const sTextLog = [] {
 const bool sTextLogBlocks = std::getenv("LM_TEXTBOX_LOG_BLOCKS") && *std::getenv("LM_TEXTBOX_LOG_BLOCKS") == '1';
 u32 sTextGroupsBlended = 0, sTextFaded = 0, sTextScrolled = 0, sTextBoxMoved = 0;
 
-// The layout x/y of a block drawn with a 2D position matrix (rows x and y of the 3x4 matrix in its
-// current slot at its GXBegin; identity when none was loaded in this game frame).
-struct Affine2D {
-    f32 m[6] = {1, 0, 0, 0, 1, 0};
-    void apply(const float in[2], float out[2]) const {
-        const float x = in[0], y = in[1];
-        out[0] = m[0] * x + m[1] * y + m[2], out[1] = m[3] * x + m[4] * y + m[5];
-    }
-    bool invert(const float in[2], float out[2], bool linear = false) const {
-        const float det = m[0] * m[4] - m[1] * m[3];
-        if (std::fabs(det) < 1e-8f) return false;
-        const float x = in[0] - (linear ? 0 : m[2]), y = in[1] - (linear ? 0 : m[5]);
-        out[0] = (m[4] * x - m[1] * y) / det, out[1] = (m[0] * y - m[3] * x) / det;
-        return true;
-    }
-};
-
+// The layout x/y of a block drawn with a 2D position matrix (Affine2D + blockMatrix, above).
 struct TextBlock {
     u32 i;               // patch index
     float lo[2], hi[2];  // bounds of its positions (local coordinates)
@@ -2490,18 +2536,6 @@ u32 posComps(const Patch& p, u32& csize) {
     const u32 type = p.posFmt & 7;
     csize = type == GX_F32 ? 4 : type >= GX_U16 ? 2 : 1;
     return std::min<u32>(p.source / csize, 3);
-}
-
-Affine2D blockMatrix(const Tape& t, const Patch& p) {
-    Affine2D a;
-    if (p.mtxPatch >= 0 && u32(p.mtxPatch) < t.patches.size()) {
-        const Patch& q = t.patches[p.mtxPatch];
-        if (q.kind == Kind::PosMtx && q.count == 12) {
-            a.m[0] = val(t, q, 0), a.m[1] = val(t, q, 1), a.m[2] = val(t, q, 3);
-            a.m[3] = val(t, q, 4), a.m[4] = val(t, q, 5), a.m[5] = val(t, q, 7);
-        }
-    }
-    return a;
 }
 
 void layoutRect(const Affine2D& m, const float blo[2], const float bhi[2], float lo[2], float hi[2]) {
@@ -2794,6 +2828,15 @@ void replayTextGroups(const Tape& a, const Tape& b, float alpha) {
         std::vector<TextBlock> ba, bb;
         std::vector<TextPanel> pa, pb;
         std::vector<s32> panelToA;
+        // The position-matrix and projection patches the group's blocks are drawn with, and the
+        // panel of each (sorted by patch; built once per pair): a patch's layout is only usable
+        // when the panels drawn with it move alike.
+        std::vector<std::pair<s32, u16>> mtxPanels, projPanels;
+        // Per present: each patch's owner panel (-2: none) and the patches whose layout was applied
+        // already. Folded in place from the lists above, so a repeatedly replayed pair allocates
+        // nothing (these used to be two hash maps and a hash set built here every present).
+        mutable std::vector<std::pair<s32, s32>> mtxOwner, projOwner;
+        mutable std::vector<s32> applied;
     };
     struct Cache {
         std::vector<GroupCache> groups;
@@ -2810,6 +2853,18 @@ void replayTextGroups(const Tape& a, const Tape& b, float alpha) {
             GroupCache& c = cache->groups[g];
             c.ga = partnerGroup(g);
             groupBlocks(b, g, c.bb, c.pb);
+            for (const TextBlock& tb : c.bb) {
+                const Patch& p = b.patches[tb.i];
+                if (p.mtxPatch >= 0) c.mtxPanels.emplace_back(p.mtxPatch, u16(tb.panel));
+                if (p.projPatch >= 0) c.projPanels.emplace_back(p.projPatch, u16(tb.panel));
+            }
+            std::stable_sort(c.mtxPanels.begin(), c.mtxPanels.end(),
+                             [](const std::pair<s32, u16>& x, const std::pair<s32, u16>& y) { return x.first < y.first; });
+            std::stable_sort(c.projPanels.begin(), c.projPanels.end(),
+                             [](const std::pair<s32, u16>& x, const std::pair<s32, u16>& y) { return x.first < y.first; });
+            c.mtxOwner.reserve(c.mtxPanels.size());
+            c.projOwner.reserve(c.projPanels.size());
+            c.applied.reserve(c.mtxPanels.size() + c.projPanels.size());
             if (c.ga >= 0) {
                 groupBlocks(a, u32(c.ga), c.ba, c.pa);
                 matchPanels(c.pa, c.pb, c.panelToA);
@@ -2857,17 +2912,11 @@ void replayTextGroups(const Tape& a, const Tape& b, float alpha) {
             for (int c = 0; c < 2; c++) move = std::max({move, std::fabs(ra[0][c] - rb[0][c]), std::fabs(ra[1][c] - rb[1][c])});
             const bool sized = std::fabs((rb[1][0] - rb[0][0]) - (ra[1][0] - ra[0][0])) > 0.5f ||
                                std::fabs((rb[1][1] - rb[0][1]) - (ra[1][1] - ra[0][1])) > 0.5f;
-            bool blend = move > 0.01f && move <= 160.0f;
-            if (blend && !sized && move > 32.0f) {
-                // Only moved, far: a slide (it moved the same way in the game frame before) blends,
-                // a single jump stays a jump. (Small moves blend: the Game Boy Horror rising by
-                // 1-2 units per game frame as E. Gadd's call starts.)
-                const float pd[2] = {a.vertStep ? a.vertStep[3 * ia].load(std::memory_order_relaxed) : std::nanf(""),
-                                     a.vertStep ? a.vertStep[3 * ia + 1].load(std::memory_order_relaxed) : std::nanf("")};
-                const float pl = std::hypot(pd[0], pd[1]), dl = std::hypot(d[0], d[1]);
-                blend = std::isfinite(pl) && pl > 0.5f && pd[0] * d[0] + pd[1] * d[1] > 0.5f * pl * dl;
-            }
-            if (!blend) continue;
+            const float extA = std::max(ra[1][0] - ra[0][0], ra[1][1] - ra[0][1]);
+            const float extB = std::max(rb[1][0] - rb[0][0], rb[1][1] - rb[0][1]);
+            const float pd[2] = {a.vertStep ? a.vertStep[3 * ia].load(std::memory_order_relaxed) : std::nanf(""),
+                                 a.vertStep ? a.vertStep[3 * ia + 1].load(std::memory_order_relaxed) : std::nanf("")};
+            if (!slideBlendable(pd, d, move, sized, extA, extB)) continue;
             for (int e = 0; e < 2; e++)
                 for (int c = 0; c < 2; c++) rects[k][2 * e + c] = ra[e][c] + (rb[e][c] - ra[e][c]) * alpha;
             lay[k].moved = true;
@@ -2893,27 +2942,39 @@ void replayTextGroups(const Tape& a, const Tape& b, float alpha) {
             return x.moved == y.moved && (!x.moved || (std::fabs(x.sx - y.sx) < 1e-5f && std::fabs(x.sy - y.sy) < 1e-5f &&
                                                        std::fabs(x.tx - y.tx) < 1e-3f && std::fabs(x.ty - y.ty) < 1e-3f));
         };
-        std::unordered_map<s32, s32> mtxOwner, projOwner;  // patch -> panel whose transform it takes (-2: none)
-        for (u32 k = 0; k < bb.size(); k++) {
-            const Patch& p = b.patches[bb[k].i];
-            for (auto [map, key] : {std::pair{&mtxOwner, p.mtxPatch}, std::pair{&projOwner, p.projPatch}}) {
-                auto it = map->find(key);
-                if (it == map->end()) (*map)[key] = s32(bb[k].panel);
-                else if (it->second >= 0 && !sameLayout(lay[it->second], lay[bb[k].panel])) it->second = -2;
+        // Which layout each matrix/projection patch takes: the (one) panel its blocks sit in, else
+        // -2 (its blocks move differently, or another group draws with it too). Folded from the
+        // cached per-pair lists each present; the maps this replaces were built per group per
+        // present.
+        const auto foldOwners = [&](const std::vector<std::pair<s32, u16>>& users, std::vector<std::pair<s32, s32>>& owners) {
+            owners.clear();
+            for (const auto& [patch, panel] : users) {
+                if (owners.empty() || owners.back().first != patch) owners.emplace_back(patch, s32(panel));
+                else if (owners.back().second >= 0 && !sameLayout(lay[owners.back().second], lay[panel])) owners.back().second = -2;
             }
-        }
+        };
+        foldOwners(gc.mtxPanels, gc.mtxOwner);
+        foldOwners(gc.projPanels, gc.projOwner);
         // (and nothing outside the group drawn with them)
-        for (auto [owners, users] : {std::pair{&mtxOwner, &cache.mtxUsers}, std::pair{&projOwner, &cache.projUsers}})
-            for (auto& [key, who] : *owners)
-                if (auto it = users->find(key); it != users->end() && (it->second.size() > 1 || it->second[0] != g + 1)) who = -2;
+        const auto onlyThisGroup = [&](const std::unordered_map<s32, std::vector<u16>>& users, std::vector<std::pair<s32, s32>>& owners) {
+            for (auto& [key, who] : owners)
+                if (auto it = users.find(key); it != users.end() && (it->second.size() > 1 || it->second[0] != g + 1)) who = -2;
+        };
+        onlyThisGroup(cache.mtxUsers, gc.mtxOwner);
+        onlyThisGroup(cache.projUsers, gc.projOwner);
+        const auto ownerOf = [](const std::vector<std::pair<s32, s32>>& owners, s32 key) {
+            for (const auto& [k, who] : owners)
+                if (k == key) return who;
+            return s32(-2);
+        };
         // 0: matrix, 1: projection, 2: vertices
         const auto route = [&](const Patch& p) {
             const s32 mp = p.mtxPatch, pp = p.projPatch;
             if (mp >= s32(rg.first) && u32(mp) < b.patches.size() && b.patches[mp].tgroup == g + 1 && b.patches[mp].kind == Kind::PosMtx &&
-                b.patches[mp].count == 12 && mtxOwner.count(mp) && mtxOwner.at(mp) >= 0)
+                b.patches[mp].count == 12 && ownerOf(gc.mtxOwner, mp) >= 0)
                 return 0;
             if (pp >= 0 && u32(pp) < b.patches.size() && b.patches[pp].kind == Kind::Projection && b.patches[pp].count == 6 &&
-                b.bytes[b.patches[pp].offset + 27] == GX_ORTHOGRAPHIC && projOwner.count(pp) && projOwner.at(pp) >= 0)
+                b.bytes[b.patches[pp].offset + 27] == GX_ORTHOGRAPHIC && ownerOf(gc.projOwner, pp) >= 0)
                 return 1;
             return 2;
         };
@@ -2935,14 +2996,15 @@ void replayTextGroups(const Tape& a, const Tape& b, float alpha) {
         }
         sTextBoxMoved += moved;
         if (moved) {
-            std::unordered_set<s32> done;
+            gc.applied.clear();  // the patches whose layout this present already wrote
             for (const TextBlock& tb : bb) {
                 const Patch& bp = b.patches[tb.i];
                 const Layout2D& L = lay[tb.panel];
                 const int r = route(bp);
                 if (!L.moved || r == 2) continue;
                 const s32 at = r == 0 ? bp.mtxPatch : bp.projPatch;
-                if (!done.insert(at).second) continue;
+                if (std::find(gc.applied.begin(), gc.applied.end(), at) != gc.applied.end()) continue;
+                gc.applied.push_back(at);
                 const Patch& p = b.patches[at];
                 if (r == 0) {
                     f32 m[12];
@@ -3474,13 +3536,19 @@ float diff12(const f32* x, const f32* y) {
 // post-transform matrices with (PT18/PT19, on view-space positions); the game uses the same G with
 // the projection K and the depth-ramp K, but the ramp's K is singular (its s and t rows are both
 // depth), so G is solved from the projection matrix of the same draw.
-std::unordered_map<u32, M34> sRecvA, sRecvB;
-void receiverGs(const Tape& t, std::unordered_map<u32, M34>& out) {
+// Cached on the tape, by draw (bundle and receiver kind): G is a pure function of (tape,
+// tape.shadow), while the pair and alpha change every present, and it used to be solved for both
+// tapes of the pair on every present. Built at the first replay that needs it, on the host rather
+// than in endTape: it stays off the guest thread (whose tape-close cost is measured) and a tape
+// only ever shown as itself never pays for it.
+void buildReceiverGs(const Tape& t) {
+    std::vector<std::pair<u32, M34>>& out = t.recvG;
     out.clear();
     if (!t.shadow.valid) return;
     for (const Patch& p : t.patches) {
         const u32 key = p.bundle * 2 + (p.slot >= 64 ? 1 : 0);  // post-transform and TEXMTX receivers apart
-        if (p.role != 1 || p.count != 12 || out.count(key)) continue;
+        if (p.role != 1 || p.count != 12) continue;
+        if (std::find_if(out.begin(), out.end(), [key](const auto& e) { return e.first == key; }) != out.end()) continue;
         f32 v[12];
         for (int k = 0; k < 12; k++) v[k] = val(t, p, k);
         M34 g;
@@ -3489,22 +3557,33 @@ void receiverGs(const Tape& t, std::unordered_map<u32, M34>& out) {
         float skew = 0;
         for (int i = 0; i < 3; i++)
             for (int j = i + 1; j < 3; j++) skew += std::fabs(g[i] * g[j] + g[4 + i] * g[4 + j] + g[8 + i] * g[8 + j]);
-        if (skew < 0.05f) out.emplace(key, g);
+        if (skew < 0.05f) out.emplace_back(key, g);
     }
+    std::sort(out.begin(), out.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+}
+const M34* receiverG(const Tape& t, u32 key) {
+    if (!t.recvBuilt) {
+        buildReceiverGs(t);
+        t.recvBuilt = true;
+    }
+    const auto it = std::lower_bound(t.recvG.begin(), t.recvG.end(), key,
+                                     [](const std::pair<u32, M34>& e, u32 k) { return e.first < k; });
+    return it != t.recvG.end() && it->first == key ? &it->second : nullptr;
 }
 bool blendShadowReceiver(const Tape& a, const Patch& q, const f32* ta, const Tape& b, const Patch& p, const f32* tb,
                          float alpha, f32* out) {
     if (!sLightPair.ok || p.count != 12) return false;
-    const auto ga = sRecvA.find(q.bundle * 2 + (q.slot >= 64 ? 1 : 0)), gb = sRecvB.find(p.bundle * 2 + (p.slot >= 64 ? 1 : 0));
-    if (ga == sRecvA.end() || gb == sRecvB.end()) return false;
+    const M34* ga = receiverG(a, q.bundle * 2 + (q.slot >= 64 ? 1 : 0));
+    const M34* gb = receiverG(b, p.bundle * 2 + (p.slot >= 64 ? 1 : 0));
+    if (!ga || !gb) return false;
     // Which K: the one that rebuilds b's value from its G.
     M34 xp, xr;
-    compose(b.shadow.kp.data(), gb->second.data(), xp.data());
-    compose(b.shadow.kr.data(), gb->second.data(), xr.data());
+    compose(b.shadow.kp.data(), gb->data(), xp.data());
+    compose(b.shadow.kr.data(), gb->data(), xr.data());
     const bool ramp = diff12(xr.data(), tb) < diff12(xp.data(), tb);
     M34 gt;
-    if (!blendRigid(ga->second.data(), gb->second.data(), 4, alpha, gt.data()))
-        for (int k = 0; k < 12; k++) gt[k] = ga->second[k] + (gb->second[k] - ga->second[k]) * alpha;
+    if (!blendRigid(ga->data(), gb->data(), 4, alpha, gt.data()))
+        for (int k = 0; k < 12; k++) gt[k] = (*ga)[k] + ((*gb)[k] - (*ga)[k]) * alpha;
     compose((ramp ? sLightPair.krt : sLightPair.kpt).data(), gt.data(), out);
     (void)ta;
     return true;
@@ -3514,14 +3593,14 @@ bool blendShadowReceiver(const Tape& a, const Patch& q, const f32* ta, const Tap
 // with) the in-between camera's inverse, so the shadow lookup follows the blended camera and light.
 bool shadowReceiverFromB(const Tape& b, const Patch& p, const f32* tb, const ViewPair* mvp, f32* out) {
     if (!sLightPair.ok || p.count != 12) return false;
-    const auto gb = sRecvB.find(p.bundle * 2 + (p.slot >= 64 ? 1 : 0));
-    if (gb == sRecvB.end()) return false;
+    const M34* gb = receiverG(b, p.bundle * 2 + (p.slot >= 64 ? 1 : 0));
+    if (!gb) return false;
     M34 xp, xr;
-    compose(b.shadow.kp.data(), gb->second.data(), xp.data());
-    compose(b.shadow.kr.data(), gb->second.data(), xr.data());
+    compose(b.shadow.kp.data(), gb->data(), xp.data());
+    compose(b.shadow.kr.data(), gb->data(), xr.data());
     const bool ramp = diff12(xr.data(), tb) < diff12(xp.data(), tb);
-    const bool postTransform = p.slot >= 64 && mvp && mvp->ok && !mvp->cut && diff12(gb->second.data(), mvp->ib.data()) < 0.05f;
-    compose((ramp ? sLightPair.krt : sLightPair.kpt).data(), postTransform ? mvp->it.data() : gb->second.data(), out);
+    const bool postTransform = p.slot >= 64 && mvp && mvp->ok && !mvp->cut && diff12(gb->data(), mvp->ib.data()) < 0.05f;
+    compose((ramp ? sLightPair.krt : sLightPair.kpt).data(), postTransform ? mvp->it.data() : gb->data(), out);
     return true;
 }
 bool reexpress(const ViewPair& vp, bool fromA, const Patch& p, const f32* v, f32* out);
@@ -4321,8 +4400,6 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
         sViewPairs.clear();
         sViewToA = b.viewToA;
         makeLightPair(*a, b, 1.0f);
-        receiverGs(*a, sRecvA);
-        receiverGs(b, sRecvB);
         u32 bad = 0, checked = 0;
         for (u32 i = 0; i < b.patches.size(); i++) {
             const s32 j = b.partner[i];
@@ -4353,8 +4430,6 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
         sLightsBlended.clear();
         sViewToA = b.viewToA;
         makeLightPair(*a, b, alpha);
-        receiverGs(*a, sRecvA);
-        receiverGs(b, sRecvB);
         // LM_INTERP_NOBLEND=<mask> (test aid): value kinds (bit = Kind) shown as captured.
         static const u32 sNoBlendKinds = [] {
             const char* v = std::getenv("LM_INTERP_NOBLEND");
@@ -5709,10 +5784,12 @@ struct Pacer {
     std::deque<u32> steps;
     u64 lastTimed = 0;
     u32 lastStamp = 0;
-    // Phase lock (see pace()): the delay actually used (s, 0: off), between d - 0.25 and d + 1
-    // periods, that keeps the presents halfway between the game-frame changes.
+    // Phase lock (see pace()): the delay actually used (s, 0: off), kept in
+    // [d - 0.25, d + 0.75 periods) by construction, inside the band the lock is documented to use
+    // (d - 0.25 to d + 1) and around the representative the old fixup left it at.
     double lockD = 0;
-    u32 lockWraps = 0;
+    u32 lockWraps = 0;        // whole periods taken out of the delay since the last stats window
+    u32 lockViolations = 0;   // presents whose delay landed outside that band anyway (NaN, a bad d)
 };
 Pacer sPacer;
 const bool sOldPacing = [] {
@@ -5803,9 +5880,9 @@ int pace(const std::vector<std::shared_ptr<const Tape>>& q, Clock::time_point no
     // box opening in steps of 5, 2 and 5 frames of a 120 Hz capture). The delay used (lockD)
     // follows the phase so that the target stays halfway between tape times: measured on the
     // target itself (the shown time g glides toward it; measuring g lagged and hunted), kept
-    // between d - 0.25 and d + 1 periods (d has a margin of its own over the slowest recent tape),
-    // moved by a whole period only when d leaves that range (small changes of d no longer move
-    // the target at all). Average extra delay ~0.4 present.
+    // between d - 0.25 and d + 0.75 periods (d has a margin of its own over the slowest recent
+    // tape), moved by whole periods (small changes of d do not move the target at all). Average
+    // extra delay ~0.4 present.
     double target = p.clk - p.d;
     if (sPhaseLock && p.steps.size() >= 4 && p.period > 0) {
         std::vector<u32> st(p.steps.begin(), p.steps.end());
@@ -5816,8 +5893,16 @@ int pace(const std::vector<std::shared_ptr<const Tape>>& q, Clock::time_point no
             if (p.lockD <= 0) p.lockD = p.d;
             const double x = (p.clk - p.lockD - tapeTime(*q.back())) / p.period;
             p.lockD += (x - std::floor(x) - 0.5) * p.period * 0.1;
-            for (int k = 0; k < 4 && p.lockD < p.d - 0.25 * p.period; k++) p.lockD += p.period, p.lockWraps++;
-            for (int k = 0; k < 4 && p.lockD > p.d + p.period; k++) p.lockD -= p.period, p.lockWraps++;
+            // The delay is only meaningful modulo the present period, and d can move by several
+            // periods at once (a load, a change of the target rate): a positive modulo on the band's
+            // lower edge holds the invariant by construction where the bounded fixup left the value
+            // out of range.
+            const double lo = p.d - 0.25 * p.period;
+            double rel = std::fmod(p.lockD - lo, p.period);
+            if (rel < 0) rel += p.period;
+            p.lockWraps += u32(std::lround(std::fabs((p.lockD - lo - rel) / p.period)));
+            p.lockD = lo + rel;
+            if (!(p.lockD >= p.d - 0.25 * p.period && p.lockD <= p.d + p.period)) p.lockViolations++;
             target = p.clk - p.lockD;
         } else {
             p.lockD = 0;  // not an integer ratio: the plain delay
@@ -5995,10 +6080,12 @@ bool replay(bool final) {
     const double elapsed = std::chrono::duration<double>(Clock::now() - sStatsStart).count();
     if (elapsed >= 5.0) {
         const u32 abandonedLists = detail::takeAbandonedLists();
+        const u32 overSize = sOverflowDropped.exchange(0, std::memory_order_relaxed);
+        const double overRate = double(overSize) / elapsed;
         log("[interp] presented %.1f fps, game %.1f fps (shown %.1f), tape %.0f KiB + arrays %.0f KiB + new texture copies %.0f KiB, "
             "per tape %.0f paired / %.0f unpaired / %.0f untagged values; per present %u blended / %u snapped / %u from the newest "
             "frame under the camera; %u cut presents, %u unparsed vertex lists abandoned; tape close %.2f ms (guest: arrays %.2f, "
-            "copy %.2f, pairing %.2f, identity check %.2f, cut %.2f), replay %.2f ms (host); shown %.1f ms behind the newest game frame, %u stalls, %u resyncs; phase lock +%.1f ms (%u wraps)",
+            "copy %.2f, pairing %.2f, identity check %.2f, cut %.2f), replay %.2f ms (host); shown %.1f ms behind the newest game frame, %u stalls, %u resyncs; phase lock +%.1f ms (%u wraps, %u out of band); %u over-size frames dropped",
             sPresented / elapsed, sStatsSeq ? double(sLastPresent.newestSeq - sStatsSeq) / elapsed : 0.0, sTapes / elapsed, sTapes ? double(sTapeBytes) / sTapes / 1024.0 : 0.0,
             sTapes ? double(sArrayBytes) / sTapes / 1024.0 : 0.0, sTapes ? double(sTexBytes) / sTapes / 1024.0 : 0.0,
             sTapes ? double(sPairedSum) / sTapes : 0.0,
@@ -6009,8 +6096,14 @@ bool replay(bool final) {
             sTapes ? double(sPhaseUs[2]) / sTapes / 1000.0 : 0.0, sTapes ? double(sPhaseUs[3]) / sTapes / 1000.0 : 0.0,
             sTapes ? double(sPhaseUs[4]) / sTapes / 1000.0 : 0.0,
             sPresented ? double(sReplayUs) / sPresented / 1000.0 : 0.0, sPacer.behindN ? sPacer.behindSum / sPacer.behindN * 1000.0 : 0.0, sPacer.stalls, sPacer.snaps,
-            sPacer.lockD > 0 ? (sPacer.lockD - sPacer.d) * 1000.0 : 0.0, sPacer.lockWraps);
+            sPacer.lockD > 0 ? (sPacer.lockD - sPacer.d) * 1000.0 : 0.0, sPacer.lockWraps, sPacer.lockViolations, overSize);
+        // Say it when the drop rate starts, changes by half or more, or stops (never once per process:
+        // a one-off burst and a permanent over-size frame look nothing alike).
+        if (((overSize > 0) != (sOverflowRate > 0)) || overRate > 1.5 * sOverflowRate || 1.5 * overRate < sOverflowRate)
+            log("[interp] %u frames larger than %u MiB dropped (%.2f per second)", overSize, kCaptureSize >> 20, overRate);
+        sOverflowRate = overRate;
         sPacer.lockWraps = 0;
+        sPacer.lockViolations = 0;
         sPacer.behindSum = 0;
         sPacer.behindN = 0;
         sPacer.stalls = sPacer.snaps = 0;
