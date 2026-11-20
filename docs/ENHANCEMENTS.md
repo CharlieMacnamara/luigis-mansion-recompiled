@@ -1,7 +1,7 @@
 # PC enhancements in the recompiled build
 
-The recompiled build (`lmrecomp`, see [RECOMPILER.md](RECOMPILER.md)) runs the retail game
-code unchanged. Enhancements therefore live in the host layer: the GX HLE
+The recompiled build that ships (`LuigisMansionRecomp`, see [RECOMPILER.md](RECOMPILER.md)) runs
+the retail game code unchanged. Enhancements therefore live in the host layer: the GX HLE
 (`src/recomp/hle_gx.cpp`), the frame handoff (`src/recomp/frame.cpp`), the VI emulation
 (`src/recomp/hle_vi.cpp`), and hooks on individual recompiled functions
 (`tools/recomp/hooks.txt` plus `HLE(name)`, with `callOriginal(c, name)` to wrap the

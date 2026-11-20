@@ -466,7 +466,8 @@ Two causes, both ours:
    corrected by 10% of the phase error per present, kept between d - 0.25 and d + 1 present periods
    and moved by a whole period only when d leaves that range (so small changes of d no longer
    move the target either). Only when the presents per game frame are an integer (+-0.08).
-   `LM_PHASE_LOCK=0`: off; the `[interp]` line shows `phase lock +x ms (n wraps)`.
+   `LM_PHASE_LOCK=0`: off; the `[interp]` line shows `phase lock +x ms (n wraps, m out of band)`
+   (out of band should never happen: it counts a lock delay that left its documented window).
    Measured with `LM_PACING_LOG` (call scenario, steady 30 Hz stretches, same build, hidden window
    on a busy machine): 60 fps, off: 0.87% of game frames shown for 1 or 3 presents (10 events in
    1151 frames, one a burst), first-present alpha spread over the whole game frame; on: 0.24%
@@ -1333,6 +1334,12 @@ presented frame.
 
 ## Polish: fades, particles, shadow depth (interp-polish, October 2026)
 
+History: this was the interp-polish experiment (October 2026). Its dither fades and the redraw of
+vanished draws from the previous tape were dropped over the following passes: the redraw used GX
+state that was not the draw's own (a stray flashlight cone, a miniature of the picture over a
+black screen, Luigi's body replaced by a small copy), and the dither made dust and blinking
+effects flicker; spawns and despawns now switch at the game frame (see "Tagged interpolation").
+
 1. **Spawns and despawns fade** (generic; Aurora patch `0030-interp-fades`). A draw without a
    partner used to pop in at the first in-between frame (spawns) or vanish there (despawns).
    - `GX_AURORA_SET_FADE q` makes later draws drop q/255 of their pixels with a 4x4 ordered
@@ -1385,7 +1392,8 @@ Results (same metrics as above; "before" = the interp-everything results):
 | ending | 0 | 1,081 | 0 | 0.0 | 1.1 | 0 / 0.1 |
 | ballroom + enhanced lighting, world lights, light shadow maps, 120 / 240 | 0 / 0 | 263,675 / 262,684 | 35,820 / 35,669 | 2.0 | 38.3 | 5.3 / 5.0 |
 
-- Fades do not add dither noise to the back-and-forth metric (nursery 63,775 without, 63,749 with).
+- Fades did not add dither noise to the back-and-forth metric (nursery 63,775 without, 63,749
+  with); the feature was dropped anyway (see above).
 - The call's message windows, the pause screen and the ending caption interpolate (their opening
   and closing are the game's own one-frame events). The message window appears in one frame and
   is not faded (2D).
@@ -1628,7 +1636,7 @@ captured frame per screen update; NVENC HEVC). Then:
    a cut), never blended across cameras (`crosscam` in the test-mode trace).
 3. **No redraw of vanished draws**: a vanished draw disappears at the first in-between frame (at
    most one game frame early); a snapped spawn (characters, blinks) is shown at once. Spawns still
-   fade in by dithering.
+   faded in by dithering at that point (dropped later, see Polish).
 4. **Swarms** pair mutual nearest neighbours only; the other particles are this frame's particles
    placed under the in-between camera, drawn fully, never dithered or redrawn from the previous
    tape.
@@ -2012,8 +2020,9 @@ model; there is no such lever.)
   VSync in the GPU control panel); targets below the refresh rate are hit exactly (45 and 50 fps
   measured). `LM_BACKEND=d3d12|d3d11|vulkan` picks the backend for such tests.
 - Things the game snaps itself (Luigi's instant turns, a light switching on) stay snapped.
-- Props that appear fade in by dithering (see Polish); anything that vanishes disappears at the
-  first in-between frame (pass 4: the redraw from the previous tape is off); characters and blink
+- Props that appear switch at the first in-between frame (the dither fade was dropped, see Polish);
+  anything that vanishes disappears at the first in-between frame (pass 4: the redraw from the
+  previous tape is off); characters and blink
   patterns switch at the first in-between frame; particles of a swarm without an unambiguous
   partner move with the camera but their own motion is at the game rate.
 - Variable refresh is detected from the display's refresh timing once frames come at uneven
