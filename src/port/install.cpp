@@ -1,5 +1,7 @@
 #include "port/install.h"
 
+#include "port/recovery.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -382,17 +384,26 @@ bool moveToPortable(const fs::path& exe, std::string& err, std::string& warn) {
     std::vector<fs::path> sources;
     for (auto& d : distinctSysDirs(false)) sources.push_back(longPath(d));
     std::vector<std::string> names;
+    std::vector<std::size_t> seen;  // top-level entries each source holds; the copy must match it
     std::uintmax_t total = 0;
     for (auto& s : sources) {
-        for (auto it = fs::directory_iterator(s, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-            const std::string n = displayPath(it->path().filename());
-            if (std::find(names.begin(), names.end(), n) != names.end()) {
-                err = "two system folders both hold " + n;
-                return false;
+        std::size_t n = 0;
+        std::error_code e;
+        if (fs::exists(s, e))
+            for (auto it = fs::directory_iterator(s, e); !e && it != fs::directory_iterator(); it.increment(e)) {
+                const std::string name = displayPath(it->path().filename());
+                if (std::find(names.begin(), names.end(), name) != names.end()) {
+                    err = "two system folders both hold " + name;
+                    return false;
+                }
+                names.push_back(name);
+                n++;
             }
-            names.push_back(n);
+        if (e) {  // an unreadable folder would otherwise look empty and be deleted below
+            err = "could not read " + displayPath(s) + ": " + e.message();
+            return false;
         }
-        ec.clear();
+        seen.push_back(n);
         total += treeSize(s);
     }
     if (const auto free = freeSpace(exe); free < total + (64u << 20)) {
@@ -405,13 +416,21 @@ bool moveToPortable(const fs::path& exe, std::string& err, std::string& warn) {
         err = "could not create " + displayPath(tmp) + ": " + ec.message();
         return false;
     }
-    for (auto& s : sources) {
+    for (std::size_t i = 0; i < sources.size(); i++) {
+        const fs::path& s = sources[i];
         std::error_code e;
-        for (auto it = fs::directory_iterator(s, e); !e && it != fs::directory_iterator(); it.increment(e)) {
-            if (!copyChecked(it->path(), tmp / it->path().filename(), err)) {
-                fs::remove_all(tmp, ec);
-                return false;
+        std::size_t copied = 0;
+        if (fs::exists(s, e))
+            for (auto it = fs::directory_iterator(s, e); !e && it != fs::directory_iterator(); it.increment(e)) {
+                if (!copyChecked(it->path(), tmp / it->path().filename(), err)) break;
+                copied++;
             }
+        if (err.empty() && e) err = "could not read " + displayPath(s) + ": " + e.message();
+        if (err.empty() && copied != seen[i])
+            err = "copied " + std::to_string(copied) + " of " + std::to_string(seen[i]) + " items from " + displayPath(s);
+        if (!err.empty()) {
+            fs::remove_all(tmp, ec);
+            return false;
         }
     }
     fs::rename(tmp, root, ec);
@@ -421,6 +440,7 @@ bool moveToPortable(const fs::path& exe, std::string& err, std::string& warn) {
         return false;
     }
     std::printf("[data] copied %s into %s\n", sizeText(total).c_str(), displayPath(root).c_str());
+    // Every source matched its scan above, so nothing deleted here was left behind in portable.
     for (auto& s : sources) {
         std::error_code e;
         fs::remove_all(s, e);
@@ -859,16 +879,35 @@ void loadInstall() {
 }
 
 void saveInstall() {
-    std::ofstream out(longPath(configDir() / "install.ini"));
-    const bool portable = dataLocation().portable;
-    out << "[install]\n";
-    out << "us_disc=" << sInstall.usDisc << '\n';
-    if (portable) out << "us_disc_rel=" << relToExe(sInstall.usDisc) << '\n';
-    out << "pal_disc=" << sInstall.palDisc << '\n';
-    if (portable) out << "pal_disc_rel=" << relToExe(sInstall.palDisc) << '\n';
-    out << "jpn_disc=" << sInstall.jpnDisc << '\n';
-    if (portable) out << "jpn_disc_rel=" << relToExe(sInstall.jpnDisc) << '\n';
-    out << "base=" << versionName(sInstall.base) << '\n';
+    // Written to a temp file and renamed: install.ini truncated by a crash or a full disk would send
+    // the next start back to "add your disc" with nothing on screen to say why.
+    const fs::path path = longPath(configDir() / "install.ini");
+    fs::path tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out) return;
+        const bool portable = dataLocation().portable;
+        out << "[install]\n";
+        out << "us_disc=" << sInstall.usDisc << '\n';
+        if (portable) out << "us_disc_rel=" << relToExe(sInstall.usDisc) << '\n';
+        out << "pal_disc=" << sInstall.palDisc << '\n';
+        if (portable) out << "pal_disc_rel=" << relToExe(sInstall.palDisc) << '\n';
+        out << "jpn_disc=" << sInstall.jpnDisc << '\n';
+        if (portable) out << "jpn_disc_rel=" << relToExe(sInstall.jpnDisc) << '\n';
+        out << "base=" << versionName(sInstall.base) << '\n';
+        out.flush();
+        const bool wrote = out.good();
+        out.close();  // the last buffer goes out here: a full disk shows up now, not at the rename
+        if (!wrote || out.fail()) {
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            return;
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) fs::remove(tmp, ec);  // the old file stays readable instead
 }
 
 void setLaunchArgs(int argc, char** argv) { sArgs.assign(argv, argv + argc); }
@@ -948,6 +987,11 @@ void relaunch(bool setup, const std::filesystem::path& exePath) {
     if (fork() == 0) execv("/proc/self/exe", argv.data());  // works even when readlink failed
 #endif
 #endif
+    // A restart is a clean end of this run: write that before _Exit skips the normal exit path, so
+    // the next launch does not offer the recovery dialog for a run that ended on purpose. Buffered
+    // output goes out first, since _Exit does not flush it.
+    std::fflush(nullptr);
+    recovery::onExit();
     std::_Exit(0);
 }
 

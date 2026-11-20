@@ -48,8 +48,10 @@ std::mutex sHangMutex;  // noteHang (watchdog thread) vs the main thread's state
 RunState sCur;
 bool sStarted = false;
 char sFatal[600] = {};
-// Prepared at start so that the crash path only formats into fixed buffers.
+// Prepared at start so that the crash path only formats into fixed buffers. The state is written
+// to sStateTmpPath and renamed over sStatePath.
 char sStatePath[1024] = {};
+char sStateTmpPath[1024] = {};
 std::FILE* sLog = nullptr;
 
 fs::path statePath() { return configDir() / "last_run_state.ini"; }
@@ -102,10 +104,21 @@ void writeState(const RunState& r) {
                                 "state=%s\nphase=%s\nreason=%s\nversion=%s\nfailed_starts=%d\ncrashes_in_row=%d\n",
                                 r.state.c_str(), r.phase.c_str(), r.reason.c_str(), r.version.c_str(), r.failedStarts,
                                 r.crashesInRow);
-    if (std::FILE* f = std::fopen(sStatePath, "wb")) {
-        std::fwrite(buf, 1, n > 0 ? std::min<size_t>(size_t(n), sizeof(buf) - 1) : 0, f);
-        std::fclose(f);
+    // Written to the .tmp and renamed, so a crash or a full disk during the write cannot leave
+    // half a state file: the next start would read that as a failed start and offer the dialog.
+    std::FILE* f = std::fopen(sStateTmpPath, "wb");
+    if (!f) return;  // nothing written: the record of the previous run stays as it is
+    std::fwrite(buf, 1, n > 0 ? std::min<size_t>(size_t(n), sizeof(buf) - 1) : 0, f);
+    const bool written = std::fflush(f) == 0 && !std::ferror(f);
+    std::fclose(f);
+    if (!written) {
+        std::remove(sStateTmpPath);
+        return;
     }
+#ifdef _WIN32
+    std::remove(sStatePath);  // rename does not replace an existing file there
+#endif
+    std::rename(sStateTmpPath, sStatePath);
 }
 
 void say(const std::string& text) {
@@ -130,16 +143,64 @@ std::string u8(const fs::path& p) {
     return std::string(reinterpret_cast<const char*>(s.data()), s.size());
 }
 
+// The dialog is gone when this runs and a Windows GUI start's output only goes to last_run.log, so a
+// refused reset says why in a box too. An automated run (LM_RECOVERY set) never shows dialogs.
+void refuseReset(const std::string& why) {
+    say("[recovery] settings were not reset: " + why + "; settings.ini was left as it is");
+    if (std::getenv("LM_RECOVERY")) return;
+    const std::string text = "The settings were not reset: " + why +
+                             ".\n\nsettings.ini was left as it is, so nothing was lost. Free some space on the disk "
+                             "or take the read-only attribute off the file, then try again.";
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Luigi's Mansion Recompiled", text.c_str(), nullptr);
+}
+
+// The old settings are the only copy once the defaults are written, so the reset only happens when
+// the backup is there and complete. A full or read-only disk is a usual reason for this dialog, and
+// there the copy fails while the reset would go through.
 void resetSettings() {
-    const fs::path ini = settingsPath();
+    // Extended path: the backup copy has to work at any depth, as the save itself does.
+    const fs::path ini = longPath(configDir() / "settings.ini");
     std::error_code ec;
-    if (fs::exists(ini, ec)) {
-        const fs::path bak = ini.string() + ".bak-" + stamp();
-        fs::copy_file(ini, bak, fs::copy_options::overwrite_existing, ec);
+    const bool haveIni = fs::exists(ini, ec);
+    if (ec) {
+        refuseReset("could not look at settings.ini (" + ec.message() + ")");
+        return;
+    }
+    if (haveIni) {
+        const std::uintmax_t size = fs::file_size(ini, ec);
+        if (ec) {
+            refuseReset("could not read settings.ini (" + ec.message() + ")");
+            return;
+        }
+        fs::path bak = ini;
+        bak += ".bak-" + stamp();
+        std::error_code copyEc;
+        fs::copy_file(ini, bak, fs::copy_options::overwrite_existing, copyEc);
+        std::error_code sizeEc;
+        const std::uintmax_t copied = fs::file_size(bak, sizeEc);
+        if (copyEc || sizeEc || copied != size) {
+            std::error_code rmEc;
+            fs::remove(bak, rmEc);  // a short backup is no backup: do not leave one that looks usable
+            const std::string why = copyEc  ? copyEc.message()
+                                    : sizeEc  ? std::string("the copy cannot be read")
+                                              : "the copy holds " + std::to_string(copied) + " of " +
+                                                    std::to_string(size) + " bytes";
+            refuseReset("settings.ini could not be backed up (" + why + ")");
+            return;
+        }
         say("[recovery] settings.ini saved as " + u8(bak.filename()));
     }
-    resetSettingsToDefaults();
-    say("[recovery] settings reset to the defaults");
+    if (!resetSettingsToDefaults()) {
+        say("[recovery] settings were reset in memory, but settings.ini could not be written; the old "
+            "file is unchanged, so the reset is gone at the next start");
+        if (!std::getenv("LM_RECOVERY"))
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Luigi's Mansion Recompiled",
+                                     "The settings were reset for this run only: settings.ini could not be written. "
+                                     "The old file is unchanged.",
+                                     nullptr);
+    } else {
+        say("[recovery] settings reset to the defaults");
+    }
 }
 
 void rebuildGameData() {
@@ -217,6 +278,7 @@ int ask(const RunState& prev, bool canRebuild) {
 void onStart(bool canRebuild) {
     const std::string sp = u8(statePath());
     std::snprintf(sStatePath, sizeof(sStatePath), "%s", sp.c_str());
+    std::snprintf(sStateTmpPath, sizeof(sStateTmpPath), "%s.tmp", sp.c_str());
     const RunState prev = readState();
     const bool prevStartupCrash = prev.state == "crashed" && prev.phase == "startup";
     const bool prevFailedStart = prev.state == "starting" || prevStartupCrash;

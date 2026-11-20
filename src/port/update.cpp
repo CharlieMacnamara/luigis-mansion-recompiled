@@ -104,6 +104,11 @@ constexpr const char* kOldStagingName = "update.tmp";  // up to 1.1.1: removed w
 constexpr size_t kMaxStagingPath = 247;
 #endif
 constexpr const char* kCleanupList = "update-cleanup.txt";  // *.old files to delete at the next start
+// The same file is the install journal: one "<file>.old" line per file moved aside, appended and
+// flushed before its rename, so a kill in the rename loop leaves a record of every hole. The last
+// line marks the install as complete; without it cleanupAfterUpdate puts the previous version back.
+constexpr const char* kJournalHead = "#update journal 2";
+constexpr const char* kJournalDone = "#complete";
 
 void ulog(const char* fmt, ...) {
     va_list ap;
@@ -1616,6 +1621,20 @@ void installAndRestart() {
     };
     std::vector<Moved> moved;
     std::string err;
+    // The journal of the files moved aside (update-cleanup.txt), started empty: each install has its
+    // own, and every rename is in it before it happens, since a process killed in this loop has
+    // nothing in memory left to write the list from.
+    const fs::path journalPath = dir / kCleanupList;
+    std::ofstream journal;
+    const auto recordOld = [&](const fs::path& old) {
+        if (!journal.is_open()) {
+            journal.open(journalPath, std::ios::binary | std::ios::trunc);
+            journal << kJournalHead << '\n';
+        }
+        journal << utf8(old.lexically_relative(dir)) << '\n';
+        journal.flush();
+        return journal.good();
+    };
     for (const fs::path& rel : files) {
         const fs::path target = dir / rel;
         if (port::isPortableDataPath(rel)) {  // portable mode's data is the player's, never the package's
@@ -1638,6 +1657,12 @@ void installAndRestart() {
                 if (!fs::exists(old, ec)) break;
                 old = target;
                 old += ".old" + std::to_string(n);
+            }
+            // In the journal before the rename: from here on the file is missing from its place
+            // until the new one lands, and a journal without the completion marker puts it back.
+            if (!recordOld(old)) {
+                err = "could not write " + utf8(journalPath) + " (the record of the files moved aside)";
+                break;
             }
             fs::rename(target, old, ec);
             if (ec) {
@@ -1680,22 +1705,29 @@ void installAndRestart() {
 #endif
     // The old files: Linux can delete them now (a running program's file stays readable to it);
     // Windows deletes them at the next start (cleanupAfterUpdate).
-    std::vector<fs::path> leftOver;
+    if (journal.is_open()) {
+        journal << kJournalDone << '\n';  // everything above is in place: nothing is put back now
+        journal.flush();
+        const bool marked = journal.good();
+        journal.close();
+        if (!marked || journal.fail()) {
+            // No marker, no restore: a finished install must not be put back over itself. The .old
+            // files then wait for the next update to clear them.
+            fs::remove(journalPath, ec);
+            ulog("could not complete %s; the old files stay until the next update", kCleanupList);
+        }
+    }
     for (auto& m : moved) {
         if (m.old.empty()) continue;
 #ifndef _WIN32
         fs::remove(m.old, ec);
-        if (!ec) continue;
 #endif
-        leftOver.push_back(m.old);
-    }
-    if (!leftOver.empty()) {
-        std::ofstream list(dir / kCleanupList, std::ios::binary | std::ios::app);
-        for (auto& p : leftOver) list << utf8(p.lexically_relative(dir)) << '\n';
     }
     fs::remove_all(dir / kStagingName, ec);  // only empty folders are left in it
     ulog("installed %zu files; restarting", moved.size());
-    port::saveSettings();
+    // The settings are rewritten from the new version now; a failed save leaves the old file alone,
+    // which the next start still reads (settings.ini.tmp holds the new contents).
+    if (!port::saveSettings()) ulog("could not save the settings; settings.ini is unchanged");
     std::fflush(stdout);
     port::relaunch(false, sExePath);
     setPhase(Phase::Failed, "The new version is installed but could not be started; start the game again.");
@@ -1721,7 +1753,9 @@ void skipThisVersion() {
     }
     if (tag.empty()) return;
     ulog("player skipped %s", tag.c_str());
-    port::setSkippedVersion(tag);  // same lock as the save: never assigned while it is serialised
+    // Same lock as the save: never assigned while it is serialised. Not saved (no write access,
+    // full disk): the choice ends with this run, and the release is offered again next time.
+    if (!port::setSkippedVersion(tag)) ulog("could not save the skipped version %s", tag.c_str());
 }
 
 void later() {
@@ -1750,12 +1784,23 @@ void cleanupAfterUpdate() {
     if (!haveList && !haveStaging) return;
     std::thread([dir, listFile] {
         std::vector<fs::path> left;
+        bool journal = false;   // the list carries journal framing (this version's install)
+        bool complete = true;   // a list without framing only ever names files to delete
         {
             std::ifstream in(listFile, std::ios::binary);
             std::string line;
             while (std::getline(in, line)) {
                 if (!line.empty() && line.back() == '\r') line.pop_back();
                 if (line.empty()) continue;
+                if (line[0] == '#') {
+                    if (line.rfind(kJournalHead, 0) == 0) {
+                        journal = true;
+                        complete = false;  // cleared again by kJournalDone, which ends the install
+                    } else if (line.rfind(kJournalDone, 0) == 0) {
+                        complete = true;
+                    }
+                    continue;
+                }
                 const fs::path p = under(dir, line);
                 const std::string name = utf8(p.filename());
                 // Only files this updater renamed (<name>.old / .oldN) inside the install folder.
@@ -1763,13 +1808,27 @@ void cleanupAfterUpdate() {
                 left.push_back(p);
             }
         }
+        // Without the completion marker the install stopped inside its rename loop: every file it
+        // moved aside goes back into the place that is empty, so no file of the old version is
+        // missing (one whose place is already the new file stays as it is).
+        const bool restore = journal && !complete;
         // The previous process may still be exiting (its exe and DLLs are in use until then).
         for (int attempt = 0; attempt < 40 && !left.empty(); attempt++) {
             if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(250));
             std::vector<fs::path> still;
             for (auto& p : left) {
                 std::error_code ec;
-                fs::remove(p, ec);
+                if (!restore) {
+                    fs::remove(p, ec);
+                } else {
+                    const std::string name = utf8(p.filename());
+                    const fs::path target = p.parent_path() / fromUtf8(name.substr(0, name.rfind(".old")));
+                    std::error_code existsEc;
+                    if (fs::exists(target, existsEc))
+                        fs::remove(p, ec);  // interrupted after this file was replaced: keep the new one
+                    else
+                        fs::rename(p, target, ec);
+                }
                 if (ec && fs::exists(p, ec)) still.push_back(p);
             }
             left.swap(still);
@@ -1779,11 +1838,28 @@ void cleanupAfterUpdate() {
         fs::remove_all(dir / kOldStagingName, ec);
         if (left.empty()) {
             fs::remove(listFile, ec);
-            ulog("removed the previous version's files");
+            ulog(restore ? "put back the previous version's files (the install was interrupted)"
+                         : "removed the previous version's files");
         } else {
-            std::ofstream out(listFile, std::ios::binary);
-            for (auto& p : left) out << utf8(p.lexically_relative(dir)) << '\n';
-            ulog("%zu old files still in use; deleted at a later start", left.size());
+            // Written next to it and renamed: a half-written journal would drop entries, and the
+            // files they name would never be put back.
+            fs::path tmp = listFile;
+            tmp += ".tmp";
+            {
+                std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+                if (restore) out << kJournalHead << '\n';  // still unfinished: keep it a restore list
+                for (auto& p : left) out << utf8(p.lexically_relative(dir)) << '\n';
+                out.flush();
+                const bool wrote = out.good();
+                out.close();
+                const bool saved = wrote && !out.fail();
+                std::error_code e;
+                if (saved) fs::rename(tmp, listFile, e);
+                if (!saved || e) fs::remove(tmp, e);  // the journal that is there says the same
+            }
+            ulog(restore ? "%zu old files could not be put back; tried again at a later start"
+                         : "%zu old files still in use; deleted at a later start",
+                 left.size());
         }
     }).detach();
 }

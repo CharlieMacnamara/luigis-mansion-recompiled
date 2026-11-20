@@ -382,15 +382,18 @@ void loadSettings();
 // (hle_audio.cpp adoptGameMode) and the update worker (update.cpp install). One lock serialises
 // them, so two saves never interleave on settings.ini.tmp and updates.skipVersion is never
 // serialised while it is being assigned. A caller that finds a save running waits for it and then
-// writes the whole file (same path, same temp-file fallback, same contents as before).
-void saveSettings();
+// writes the whole file (same path, same temp file, same contents as before).
+// False: settings.ini was not replaced and still holds what it held before (settings.ini.tmp keeps
+// the complete new file when only the rename failed). Callers that answer the player say so.
+bool saveSettings();
 // updates.skip_version, under the same lock and saved with it, for the updater's "Skip this
-// version" (update.cpp); `skippedVersion()` is how every other thread may read the tag.
-void setSkippedVersion(const std::string& version);
+// version" (update.cpp); `skippedVersion()` is how every other thread may read the tag. False as
+// above: the tag is in effect for this run but does not survive a restart.
+bool setSkippedVersion(const std::string& version);
 std::string skippedVersion();
 // Every setting (the table and all extensions, e.g. controller bindings) back to its first-install
-// default, then saved.
-void resetSettingsToDefaults();
+// default, then saved. False: the defaults are in memory only, settings.ini is unchanged.
+bool resetSettingsToDefaults();
 std::string settingsPath();
 // Sets one ini key of the table (as if read from settings.ini, then sanitized); false when the
 // key is unknown. Not saved. Used by the LM_SETTINGS_AT test aid (menu.cpp).

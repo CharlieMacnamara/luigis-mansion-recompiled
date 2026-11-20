@@ -21,9 +21,9 @@ Settings sSettings;
 
 // One owner for settings.ini: saveSettings() runs on the host thread (menu.cpp), the guest thread
 // (hle_audio.cpp adoptGameMode) and the update worker (update.cpp install), and two concurrent
-// saves interleaved on settings.ini.tmp and could fall back to writing the file in place at the
-// same time. The same lock also covers updates.skipVersion, the one setting that is not a plain
-// value: a save serialises it while "Skip this version" may be assigning it (update.cpp).
+// saves would interleave on settings.ini.tmp. The same lock also covers updates.skipVersion, the
+// one setting that is not a plain value: a save serialises it while "Skip this version" may be
+// assigning it (update.cpp).
 std::mutex sSaveMutex;
 
 std::vector<SettingsExtension>& extensions() {
@@ -310,7 +310,7 @@ std::vector<Field> fields() {
 }
 
 void writeSettings(std::ostream& out);
-void saveSettingsLocked();  // the write itself; the caller holds sSaveMutex
+bool saveSettingsLocked();  // the write itself; the caller holds sSaveMutex
 
 template <typename T>
 void clampTo(T& v, T lo, T hi) {
@@ -500,53 +500,54 @@ void loadSettings() {
     sanitize();
 }
 
-void resetSettingsToDefaults() {
+bool resetSettingsToDefaults() {
     // Under the save lock as well: this assigns every field, updates.skipVersion included, and
     // must not do so while a save elsewhere is serialising the struct.
     std::lock_guard lk(sSaveMutex);
     sSettings = Settings{};
     for (auto& ext : extensions()) ext.reset();
     sanitize();
-    saveSettingsLocked();
+    return saveSettingsLocked();
 }
 
 namespace {
-// The write itself, for the callers that already hold sSaveMutex.
-void saveSettingsLocked() {
-    // Written to a temporary file and renamed over settings.ini, so a crash or power loss while
+// The write itself, for the callers that already hold sSaveMutex. False: settings.ini was not
+// replaced and still holds the previous settings.
+bool saveSettingsLocked() {
+    // Written to a temporary file and renamed over settings.ini, so a crash or a full disk while
     // saving never leaves a truncated file (which would reset every setting on the next launch).
     const std::filesystem::path path = settingsFile(), tmp = std::filesystem::path(path) += ".tmp";
     {
         std::ofstream out(tmp, std::ios::trunc);
-        if (!out) return;
+        if (!out) return false;
         writeSettings(out);
         out.flush();
-        if (!out) {
-            out.close();
+        const bool wrote = out.good();
+        out.close();  // the last buffer goes out here: a full disk shows up now, not at the rename
+        if (!wrote || out.fail()) {
             std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            return;
+            std::filesystem::remove(tmp, ec);  // incomplete: keeps nothing worth retrying
+            return false;
         }
     }
     std::error_code ec;
     std::filesystem::rename(tmp, path, ec);
-    if (ec) {  // e.g. settings.ini held open by another program: write it in place instead
-        std::filesystem::remove(tmp, ec);
-        std::ofstream out(path, std::ios::trunc);
-        if (out) writeSettings(out);
-    }
+    // No in-place fallback: opening settings.ini with trunc on a path that just failed to take the
+    // new file (full or read-only disk, file held open) is how a failed save emptied it. The .tmp
+    // stays with the whole new file, and the next save rewrites it.
+    return !ec;
 }
 }  // namespace
 
-void saveSettings() {
+bool saveSettings() {
     std::lock_guard lk(sSaveMutex);
-    saveSettingsLocked();
+    return saveSettingsLocked();
 }
 
-void setSkippedVersion(const std::string& version) {
+bool setSkippedVersion(const std::string& version) {
     std::lock_guard lk(sSaveMutex);
     sSettings.updates.skipVersion = version;
-    saveSettingsLocked();
+    return saveSettingsLocked();
 }
 
 std::string skippedVersion() {
