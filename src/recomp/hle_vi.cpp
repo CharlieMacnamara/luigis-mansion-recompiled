@@ -151,7 +151,18 @@ u32 viRetraceCount() { return sRetraceCount.load(); }
 u32 frameStamp() {
     if (!palGame()) return sRetraceCount.load();
     static u32 sStamp = 0;
+    // A PAL-side address: 0x80390860 is a 0x2C object in the European symbol map
+    // (decomp/config/GLMP01_00/symbols.txt) and has no USA counterpart, so the version tables
+    // (src/recomp/version_addrs.inc, a USA -> European map) have nothing to key VA() with. That
+    // its +4 word is the frame pacer's N is inferred from the comment above, not confirmed; a PAL
+    // disassembly of the frame end (fn_80007844 / fn_80007940) would settle it.
     const u32 n = rd32(0x80390864);
+    if (n < 1 || n > 6) {
+        static std::atomic<u32> sOdd{0};
+        if (sOdd.fetch_add(1) == 0)
+            log("[vi] PAL frame stamp: the word at 0x80390864 reads %u, outside the expected 1..6; "
+                "advancing the stamp by 2 per frame", n);
+    }
     sStamp += n >= 1 && n <= 6 ? n : 2;
     return sStamp;
 }

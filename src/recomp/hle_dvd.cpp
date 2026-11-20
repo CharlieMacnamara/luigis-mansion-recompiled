@@ -5,6 +5,7 @@
 #include "recomp/unused_maps.h"
 #include "recomp/unused2.h"
 #include "recomp/cpu_qos.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/runtime.h"
 #include "recomp/sched.h"
@@ -25,19 +26,6 @@
 
 namespace recomp {
 namespace {
-
-// A destination the game may fill with file data: main memory above the OS globals (MEM1 from
-// 0x80003100, the DOL's first section) or the host window above MEM1 (ctx.h). A failed game heap
-// allocation (null buffer) would otherwise land in low memory: the bus clock at 0x800000F8, thread
-// and arena pointers (it did in event01 up to 1.1: hle_os.cpp OSInit). Refused writes are logged.
-bool destOk(u32 dest, u32 size, const char* what, u32 lr) {
-    const u64 end = u64(dest) + size;
-    if ((dest >= 0x80003100u && end <= 0x81800000u) || (dest >= 0x81810000u && end <= 0x80000000ull + kHostMemSize))
-        return true;
-    log("[dvd] ERROR: %s of %X bytes to %08X refused (lr %08X): the game's buffer allocation failed?", what, size,
-        dest, lr);
-    return false;
-}
 
 // Host-served files: leftover-room visits (room_swap.cpp), the rebuilt unused maps 7/8
 // (unused_maps.cpp), then the PAL Hidden Mansion overlay.
@@ -66,6 +54,9 @@ s32 ovRead(s32 e, void* dst, s32 len, s32 off) {
 std::unordered_map<u32, DVDFileInfo> sFiles;  // guest DVDFileInfo -> host
 std::unordered_map<u32, u32> sNames;          // FST entry -> guest copy of its name
 std::unordered_map<u32, s32> sOverlay;        // guest DVDFileInfo -> hm overlay entry
+// A DVDFileInfo's open generation (bumpGen) and the completions dropped because of it.
+std::unordered_map<u32, u32> sGen;  // guest DVDFileInfo -> generation of the file it names
+std::atomic<u32> sStaleDone{0};     // completions dropped for a superseded generation
 
 // Disc latency. The game relies on reads taking time (e.g. BootScene switches the
 // current heap right after queueing an async open whose callback allocates), so
@@ -83,6 +74,13 @@ DVDFileInfo* hostFile(u32 guest) {
     auto it = sFiles.find(guest);
     return it == sFiles.end() ? nullptr : &it->second;
 }
+
+// A console DVDFileInfo carries one command at a time, so closing it or opening it on another file
+// discards whatever the drive was doing. Here only the host read is waited for (driveDrain); its
+// completion interrupt still comes later, and without this counter it would write a result into the
+// struct the game has since opened and call the old callback (the file read as idle mid-read).
+// hle_os.cpp invalidates a pending alarm expiry the same way.
+void bumpGen(u32 guest) { ++sGen[guest]; }
 
 void syncGuest(u32 guest, const DVDFileInfo& fi) {
     wr32(guest + 0x0C, 0);  // DVD_STATE_END
@@ -192,7 +190,12 @@ void driveQueue(DriveReq r) {
 void driveDrain(u32 guest, bool reopen = false) {
     std::unique_lock lk(sDriveM);
     sDriveIdleCv.wait(lk, [guest] { return sHostBusy.find(guest) == sHostBusy.end(); });
-    if (reopen) sLastAsync.erase(guest);
+    if (reopen) {
+        sLastAsync.erase(guest);
+        // The in-flight count named the file being closed: its completion is dropped by generation
+        // (bumpGen), so it must not be left to look busy for the file opened next.
+        sPending.erase(guest);
+    }
 }
 
 // Diagnostic: on the console a DVDFileInfo can only carry one command, so an async read issued
@@ -244,7 +247,7 @@ bool openWith(u32 guest, BOOL ok, const DVDFileInfo& fi) {
 HLE(fn_800071D0__18LMDvdFileInfoBlockFP18LMDvdFileInfoBlock) {
     const u32 src = c.r[3], dest = c.r[4];
     const u32 size = src >= 0x80000000u && src < 0x81800000u ? rd32(src + 4) : 0;
-    if (!destOk(dest, size, "Yay0 decompression", c.lr)) return;
+    if (!gu::destOk(dest, size, "Yay0 decompression", c.lr)) return;
     callOriginal(c, "fn_800071D0__18LMDvdFileInfoBlockFP18LMDvdFileInfoBlock");
 }
 
@@ -265,6 +268,7 @@ HLE(DVDConvertPathToEntrynum) {
 
 HLE(DVDOpen) {
     driveDrain(c.r[4], true);
+    bumpGen(c.r[4]);
     DVDFileInfo fi{};
     const char* path = gstr(c.r[3]);
     if (dvdLog())
@@ -279,6 +283,7 @@ HLE(DVDOpen) {
 }
 HLE(DVDFastOpen) {
     driveDrain(c.r[4], true);
+    bumpGen(c.r[4]);
     if (dvdLog()) log("[dvd] open entry %d as file %08X", s32(c.r[3]), c.r[4]);
     if (ovIs(s32(c.r[3]))) {
         c.r[3] = openOverlay(c.r[4], s32(c.r[3]));
@@ -289,6 +294,7 @@ HLE(DVDFastOpen) {
 }
 HLE(DVDClose) {
     driveDrain(c.r[3], true);
+    bumpGen(c.r[3]);
     sOverlay.erase(c.r[3]);
     if (DVDFileInfo* fi = hostFile(c.r[3])) {
         DVDClose(fi);
@@ -305,7 +311,7 @@ HLE(DVDReadPrio) {
     // The host read (disc image, RVZ decompression) can take several milliseconds for a big
     // read: give up the CPU meanwhile, as the console's thread sleeps while the drive works.
     s32 result = -1;
-    const bool ok = destOk(c.r[4], c.r[5], "DVDReadPrio", c.lr);
+    const bool ok = gu::destOk(c.r[4], c.r[5], "DVDReadPrio", c.lr);
     if (ok) sched::withCpuReleased([&] {
         hostDelay();
         result = ov >= 0 ? ovRead(ov, hostp(c.r[4]), s32(c.r[5]), s32(c.r[6]))
@@ -335,7 +341,7 @@ HLE(DVDReadAsyncPrio) {
     }
     watchRange(c.r[4], c.r[5], "DVDReadAsyncPrio");
     const u32 dst = c.r[4], len = c.r[5], off = c.r[6], prio = c.r[8];
-    const bool ok = destOk(dst, len, "DVDReadAsyncPrio", c.lr);
+    const bool ok = gu::destOk(dst, len, "DVDReadAsyncPrio", c.lr);
     noteAsync(guest, off, len, c.lr);
     const auto read = [ok, ov, fi, dst, len, off, prio]() -> s32 {
         if (!ok) return -1;
@@ -343,7 +349,15 @@ HLE(DVDReadAsyncPrio) {
         return ov >= 0 ? ovRead(ov, hostp(dst), s32(len), s32(off))
                        : DVDReadPrio(fi, hostp(dst), s32(len), s32(off), s32(prio));
     };
-    const auto complete = [guest, cb](Ctx& ic, s32 result) {
+    const auto complete = [guest, gen = sGen[guest], cb](Ctx& ic, s32 result) {
+        if (sGen[guest] != gen) {
+            // The file was closed or reopened while this read was in flight: the console would have
+            // dropped the command with it, and its DVDFileInfo now names another file.
+            if (sStaleDone.fetch_add(1) == 0)
+                log("[dvd] completion for file %08X dropped: closed or reopened since the read was issued "
+                    "(generation %u, now %u)", guest, gen, sGen[guest]);
+            return;
+        }
         noteAsyncDone(guest);
         wr32(guest + 0x20, u32(result));
         wr32(guest + 0x0C, 0);
@@ -365,12 +379,21 @@ HLE(DVDReadAsyncPrio) {
     c.r[3] = 1;
 }
 
-HLE(DVDPrepareStreamAsync) {  // streamed audio is not emulated yet
+// Streamed audio is not emulated (docs/AUDIO.md, "DVD audio streaming": the disc has no DTK tracks
+// and the game never starts a stream). A stub cannot prepare one, so report the failure the SDK
+// would report for a refused command, to the caller and its callback, instead of the
+// DVD_RESULT_GOOD that made it look prepared. The hook stays: a missing HLE is fatal
+// (runtime.cpp hleMissing), which aborts the game instead of letting the caller handle it.
+HLE(DVDPrepareStreamAsync) {  // (fileInfo, length, offset, callback)
     const u32 guest = c.r[3], cb = c.r[6];
+    static std::atomic<u32> sCalls{0};
+    if (sCalls.fetch_add(1) == 0)
+        log("[dvd] DVDPrepareStreamAsync (file %08X) is not emulated: reporting a fatal error (lr %08X)", guest,
+            c.lr);
     sched::postIrq([guest, cb](Ctx& ic) {
-        if (cb) guestCall(ic, cb, 0, guest);
+        if (cb) guestCall(ic, cb, u32(DVD_RESULT_FATAL_ERROR), guest);
     });
-    c.r[3] = 1;
+    c.r[3] = 0;
 }
 HLE(DVDCancelStream) { c.r[3] = 0; }
 

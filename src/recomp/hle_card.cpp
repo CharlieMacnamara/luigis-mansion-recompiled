@@ -7,6 +7,7 @@
 // counterparts; file data is transferred straight into guest memory. Every
 // operation completes immediately: synchronous calls return the result, async
 // ones also deliver it to their callback through an interrupt.
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/sched.h"
 
@@ -135,17 +136,21 @@ s32 doCreate(u32 chan, u32 name, u32 size, u32 fileInfo) {
     return r;
 }
 
-s32 doRead(u32 fileInfo, u32 addr, u32 length, u32 offset) {
+s32 doRead(u32 fileInfo, u32 addr, u32 length, u32 offset, u32 lr) {
     CARDFileInfo fi = loadFileInfo(fileInfo);
     if (const s32 r = mountedOrError(u32(fi.chan)); r != CARD_RESULT_READY) return r;
+    // The game fills the buffer from its heap without checking the allocation (the same failed
+    // allocation that once sent disc data over low memory); hostp() must not copy a card file there.
+    if (!gu::destOk(addr, length, "CARDRead", lr)) return CARD_RESULT_FATAL_ERROR;
     const s32 r = CARDRead(&fi, hostp(addr), s32(length), s32(offset));
     if (r == CARD_RESULT_READY) wr32(fileInfo + 0x08, offset + length);
     return r;
 }
 
-s32 doWrite(u32 fileInfo, u32 addr, u32 length, u32 offset) {
+s32 doWrite(u32 fileInfo, u32 addr, u32 length, u32 offset, u32 lr) {
     CARDFileInfo fi = loadFileInfo(fileInfo);
     if (const s32 r = mountedOrError(u32(fi.chan)); r != CARD_RESULT_READY) return r;
+    if (!gu::destOk(addr, length, "CARDWrite", lr)) return CARD_RESULT_FATAL_ERROR;
     const s32 r = CARDWrite(&fi, hostp(addr), s32(length), s32(offset));
     if (r == CARD_RESULT_READY) wr32(fileInfo + 0x08, offset + length);
     return r;
@@ -207,9 +212,14 @@ HLE(CARDUnmount) {
         c.r[3] = u32(CARD_RESULT_FATAL_ERROR);
         return;
     }
-    const bool was = sMounted[chan];
+    if (!sMounted[chan]) {  // nothing mounted: the backend answers NOCARD without being asked
+        c.r[3] = u32(CARD_RESULT_NOCARD);
+        return;
+    }
     sMounted[chan] = false;
-    c.r[3] = u32(was ? CARD_RESULT_READY : CARD_RESULT_NOCARD);
+    // Let the host layer close the card rather than only forgetting it here; its result is the
+    // guest's, so a backend that cannot unmount says so instead of a fabricated READY.
+    c.r[3] = u32(CARDUnmount(s32(chan)));
 }
 
 HLE(CARDCheck) { c.r[3] = u32(doCheck(c.r[3])); }
@@ -246,7 +256,10 @@ HLE(CARDFreeBlocks) {  // (chan, s32* bytesNotUsed, s32* filesNotUsed)
     c.r[3] = u32(r);
 }
 
-HLE(__CARDReadStatus) { c.r[3] = u32(CARD_RESULT_READY); }
+HLE(__CARDReadStatus) {  // (chan, u8* status): bit 0x40 = locked, and a folder of .gci files never is
+    if (c.r[4]) wr8(c.r[4], 0);
+    c.r[3] = u32(CARD_RESULT_READY);
+}
 
 HLE(CARDCreate) { c.r[3] = u32(doCreate(c.r[3], c.r[4], c.r[5], c.r[6])); }  // (chan, name, size, fileInfo)
 HLE(CARDCreateAsync) {                                                          // (..., callback)
@@ -280,18 +293,18 @@ HLE(CARDClose) {  // (fileInfo)
     c.r[3] = u32(r);
 }
 
-HLE(CARDRead) { c.r[3] = u32(doRead(c.r[3], c.r[4], c.r[5], c.r[6])); }  // (fileInfo, buf, length, offset)
+HLE(CARDRead) { c.r[3] = u32(doRead(c.r[3], c.r[4], c.r[5], c.r[6], c.lr)); }  // (fileInfo, buf, length, offset)
 HLE(CARDReadAsync) {                                                       // (..., callback)
     const u32 chan = rd32(c.r[3]);
-    const s32 r = doRead(c.r[3], c.r[4], c.r[5], c.r[6]);
+    const s32 r = doRead(c.r[3], c.r[4], c.r[5], c.r[6], c.lr);
     complete(c.r[7], chan, r);
     c.r[3] = u32(r);
 }
 
-HLE(CARDWrite) { c.r[3] = u32(doWrite(c.r[3], c.r[4], c.r[5], c.r[6])); }  // (fileInfo, buf, length, offset)
+HLE(CARDWrite) { c.r[3] = u32(doWrite(c.r[3], c.r[4], c.r[5], c.r[6], c.lr)); }  // (fileInfo, buf, length, offset)
 HLE(CARDWriteAsync) {                                                        // (..., callback)
     const u32 chan = rd32(c.r[3]);
-    const s32 r = doWrite(c.r[3], c.r[4], c.r[5], c.r[6]);
+    const s32 r = doWrite(c.r[3], c.r[4], c.r[5], c.r[6], c.lr);
     complete(c.r[7], chan, r);
     c.r[3] = u32(r);
 }
@@ -356,7 +369,7 @@ void selfTest(Ctx& c) {
     wr16(st + 0x36, 0x3);
     expect("CARDSetStatus", call(hle_CARDSetStatus, {0, fileNo, st}), CARD_RESULT_READY);
     expect("CARDClose", call(hle_CARDClose, {fi}), CARD_RESULT_READY);
-    expect("CARDUnmount", call(hle_CARDUnmount, {0}), CARD_RESULT_READY);
+    call(hle_CARDUnmount, {0});  // the result is the host layer's; the next call checks the state
     expect("CARDOpen (unmounted)", call(hle_CARDOpen, {0, name, fi}), CARD_RESULT_NOCARD);
     expect("CARDMount 2", call(hle_CARDMount, {0, 0, 0}), CARD_RESULT_READY);
     expect("CARDOpen", call(hle_CARDOpen, {0, name, fi}), CARD_RESULT_READY);

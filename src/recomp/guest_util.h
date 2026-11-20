@@ -4,6 +4,7 @@
 #include "recomp/hle.h"
 #include "recomp/version.h"
 
+#include <atomic>
 #include <bit>
 #include <initializer_list>
 
@@ -56,6 +57,22 @@ inline bool inHostObjects(u32 a) { return inMem1(a) || (a >= kHleHeapBase && a <
 // Anywhere the host window has bytes for a guest address: MEM1, the locked-cache alias, the
 // port's own blocks. For "can I read/write here", never for "is this a guest object".
 inline bool inHostWindow(u32 a) { return a >= 0x80000000u && a < kHostWindowEnd; }
+
+// A buffer the game hands to a host transfer (DVD, CARD): main memory above the OS globals
+// (0x80003100, the DOL's first section) or the host window above MEM1, never low memory. A failed
+// game heap allocation leaves the pointer null, and hostp() would then carry file or card data
+// over the OS globals: it zeroed the bus clock at 0x800000F8 in event01 up to 1.1
+// (docs/SETUP.md, "Guest memory"). Refusals are logged once per session, not per call.
+inline bool destOk(u32 buf, u32 size, const char* what, u32 lr) {
+    const u64 end = u64(buf) + size;
+    if ((buf >= 0x80003100u && end <= kMem1End) || (buf >= 0x81810000u && end <= kHostWindowEnd))
+        return true;
+    static std::atomic<u32> sRefused{0};
+    if (sRefused.fetch_add(1) == 0)
+        log("[hle] ERROR: %s of %X bytes at %08X refused (lr %08X): the guest buffer is outside guest "
+            "memory (failed allocation?)", what, size, buf, lr);
+    return false;
+}
 
 // The game camera's GX view matrix: lbl_803A3820 +0x18C, VOFF(0x18C, 0x198) on the European
 // game, whose camera class gained a field. 12 floats, 3x4, the matrix fn_80057CFC/fn_80057E40
