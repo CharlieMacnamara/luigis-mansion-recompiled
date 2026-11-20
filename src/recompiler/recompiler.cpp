@@ -1,6 +1,8 @@
 // Static recompiler: main.dol -> C++. See recompiler.h and docs/RECOMPILER.md.
 #include "recompiler/recompiler.h"
 
+#include "recomp/ctx.h"  // kMaxPatches: the patch switches index the runtime's array
+
 #include <algorithm>
 #include <cctype>
 #include <cstdarg>
@@ -9,7 +11,6 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
-#include <cstdlib>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -82,6 +83,20 @@ bool parseHex(std::string_view s, u32& out) {
         else if (ch >= 'A' && ch <= 'F') d = ch - 'A' + 10;
         else return false;
         v = v << 4 | u32(d);
+    }
+    out = v;
+    return true;
+}
+
+// Switch ids index g_patches (kMaxPatches), so anything else would emit a read past the array.
+// Decimal only: strtoul reads "0x10" and junk tokens as 0, which then rides switch 0's feature.
+bool parsePatchId(std::string_view s, u32& out) {
+    if (s.empty()) return false;
+    u32 v = 0;
+    for (char ch : s) {
+        if (ch < '0' || ch > '9') return false;
+        v = v * 10 + u32(ch - '0');
+        if (v >= recomp::kMaxPatches) return false;
     }
     out = v;
     return true;
@@ -1184,8 +1199,11 @@ bool recompile(const Input& in, Output& out, std::string& error) {
         // against US code; a PAL tag means the hook was checked against the PAL build).
         // Japanese build: tag "jp" (checked against the Japanese code, like "pal").
         const bool pal = in.version == "GLMP01", jp = in.version == "GLMJ01";
-        for (std::string_view line : splitLines(in.hooks)) {
-            line = trim(line);
+        size_t lineNo = 0;
+        std::map<std::pair<u32, u32>, size_t> patchLines;  // (address, id) -> hooks.txt line
+        for (std::string_view raw : splitLines(in.hooks)) {
+            ++lineNo;
+            std::string_view line = trim(raw);
             if (line.empty() || line[0] == '#') continue;
             std::vector<std::string_view> words;
             size_t p = 0;
@@ -1203,15 +1221,35 @@ bool recompile(const Input& in, Output& out, std::string& error) {
                 else if (words[i] == "jp") tagJp = true;
             }
             const bool applies = pal ? tagPal : jp ? tagJp : (tagUs || (!tagPal && !tagJp));
-            if (!applies) continue;
             if (isPatch) {  // "patch <id> <address> <instruction word> [us] [pal]"
-                u32 id = 0, addr = 0, word = 0;
-                if (words.size() >= 4 && parseHex(words[2], addr) && parseHex(words[3], word)) {
-                    id = u32(std::strtoul(std::string(words[1]).c_str(), nullptr, 10));
-                    rc.patches[addr].push_back({id, word});
+                // Checked for every release, not only the one being recompiled: a bad line must
+                // not wait for the disc that happens to apply it. An id may share an address with
+                // another feature (61/62 chain as else-if), but not with itself: a copied line
+                // would ride the other feature's switch.
+                if (words.size() < 4) {
+                    error = fmt("hooks.txt:%zu: patch line needs an id, an address and an instruction word", lineNo);
+                    return false;
                 }
+                u32 id = 0, addr = 0, word = 0;
+                if (!parsePatchId(words[1], id)) {
+                    error = fmt("hooks.txt:%zu: patch id \"%.*s\" must be decimal and below %u", lineNo,
+                                int(words[1].size()), words[1].data(), recomp::kMaxPatches);
+                    return false;
+                }
+                if (!parseHex(words[2], addr) || !parseHex(words[3], word)) {
+                    error = fmt("hooks.txt:%zu: patch %u needs a hex address and instruction word", lineNo, id);
+                    return false;
+                }
+                if (const auto seen = patchLines.find({addr, id}); seen != patchLines.end()) {
+                    error = fmt("hooks.txt:%zu: patch %u at %08X is already used on line %zu", lineNo, id, addr,
+                                seen->second);
+                    return false;
+                }
+                patchLines[{addr, id}] = lineNo;
+                if (applies) rc.patches[addr].push_back({id, word});
                 continue;
             }
+            if (!applies) continue;
             rc.hooks.insert(std::string(words[0]));
         }
         // Every hook for this release must name one of its functions: a hook whose name the

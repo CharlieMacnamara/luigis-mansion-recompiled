@@ -3,6 +3,7 @@
 
 #include "port/crash_handler.h"
 #include "port/dol.h"
+#include "port/update.h"
 #include "recomp/precache.h"
 #include "recomp/ui_scale.h"
 #include "setup/disc.h"
@@ -92,8 +93,11 @@ std::string readText(const std::filesystem::path& p) {
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
+// The overlay is built by this executable, so a program update must regenerate it: the DOL
+// hashes cannot see a builder change (module_builder.cpp folds buildVersion() the same way).
 std::string overlayKey(const Disc& us, const Disc& pal) {
-    const std::string text = std::string(kOverlayFormat) + "\n" + us.dolSha1() + "\n" + pal.dolSha1();
+    const std::string text = std::string(kOverlayFormat) + "\nprogram " + port::update::buildVersion() + "\n" +
+                             us.dolSha1() + "\n" + pal.dolSha1();
     const auto d = port::dol::sha1(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
     return hex(d.data(), d.size());
 }
@@ -105,7 +109,8 @@ bool overlayUpToDate(const Disc& us, const Disc& pal) {
 // Per-version mansions (docs/VERSION_DIFFERENCES.md): <overlay>/versions, for 2+ discs.
 constexpr const char* kVersionsFormat = "versions-overlay 1";
 std::string versionsKey(const std::vector<const Disc*>& discs) {
-    std::string text = kVersionsFormat;
+    // Same program-version term as overlayKey: buildVersionsOverlay is in this executable too.
+    std::string text = std::string(kVersionsFormat) + "\nprogram " + port::update::buildVersion();
     for (const Disc* d : discs) text += std::string("\n") + port::gameId(d->version()) + " " + d->dolSha1();
     const auto d = port::dol::sha1(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
     return hex(d.data(), d.size());

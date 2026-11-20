@@ -15,12 +15,21 @@ row (CRC, then field ranges) and skips damaged ones (patch 0017).
 
     python tools/pipelines/pipelines.py build -o data/pipelines.bin <pipeline_cache.db | .bin>...
     python tools/pipelines/pipelines.py info data/pipelines.bin
+    python tools/pipelines/pipelines.py check data/pipelines.bin
 
 `build` merges every input (Aurora's pipeline_cache.db from sweep runs, older lists), keeps
 only the newest config version per type, drops duplicates (keeping the earliest first-use
 frame, which orders the background compile) and writes a zstd-compressed list.
+
+`check` needs neither a GPU nor game data: it decompresses a list, reads each row's config
+version and compares it with the header constants in extern/aurora (GXPipelineConfigVersion,
+ClearPipelineConfigVersion, RmlPipelineConfigVersion). Aurora drops rows of another version when
+it loads the list (extern/aurora/lib/gfx/pipeline_cache.cpp), so a bump without a re-sweep ships
+a list that is ignored: run `check data/pipelines.bin` first, it exits 1 and names the versions
+to re-sweep.
 """
 import argparse
+import re
 import sqlite3
 import struct
 import sys
@@ -31,6 +40,12 @@ MAGIC = b"AUPC"
 FORMAT = 2
 FLAG_ZSTD = 1
 TYPES = {0: "clear", 1: "gx", 2: "rml"}
+ROOT = Path(__file__).resolve().parents[2]
+AURORA = ROOT / "extern" / "aurora"
+# type -> (header that defines the config struct, its version constant)
+CONFIG_VERSION = {0: ("lib/gfx/clear.hpp", "ClearPipelineConfigVersion"),
+                  1: ("lib/gx/pipeline.hpp", "GXPipelineConfigVersion"),
+                  2: ("lib/rmlui/pipeline.hpp", "RmlPipelineConfigVersion")}
 
 
 def zstd():
@@ -127,6 +142,38 @@ def info(path: Path):
         print(f"{t} version {v} size {s}: {n}")
 
 
+def config_version(typ: int):
+    """The version rows of this type must have now: the constant Aurora compiles against."""
+    header, name = CONFIG_VERSION[typ]
+    header = AURORA / header
+    if not header.exists():
+        raise SystemExit(f"{header}: not found (git submodule update --init extern/aurora)")
+    m = re.search(rf"constexpr\s+uint32_t\s+{name}\s*=\s*(\d+)\s*;", header.read_text(encoding="utf-8"))
+    if not m:
+        raise SystemExit(f"{header}: no {name}")
+    return int(m.group(1))
+
+
+def check(path: Path):
+    """A list swept before a config version bump is discarded whole (pipeline_cache.cpp's seed
+    load), which no other check notices; fail here instead of shipping an empty precache."""
+    want = {t: config_version(t) for t in CONFIG_VERSION}
+    rows, stale = {}, {}
+    for typ, version, config, first in read_bin(path):
+        if typ not in want:
+            raise SystemExit(f"{path}: pipeline type {typ} has no config version in extern/aurora")
+        rows[(typ, version)] = rows.get((typ, version), 0) + 1
+        if version != want[typ]:
+            stale[(typ, version)] = stale.get((typ, version), 0) + 1
+    for (typ, version), n in sorted(rows.items()):
+        print(f"{path}: {TYPES[typ]} version {version}: {n} rows (header {want[typ]})")
+    if stale:
+        bad = ", ".join(f"{TYPES[t]} {v} ({n} rows)" for (t, v), n in sorted(stale.items()))
+        raise SystemExit(f"{path}: {sum(stale.values())} of {sum(rows.values())} rows are not the header's "
+                         f"config version: {bad}; re-sweep (tools/pipelines/sweep.py) and rebuild the list")
+    print(f"{path}: all {sum(rows.values())} rows match the Aurora config versions")
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -136,9 +183,13 @@ def main():
     b.add_argument("inputs", nargs="+")
     i = sub.add_parser("info")
     i.add_argument("path")
+    c = sub.add_parser("check", help="fail when the list was swept against another config version")
+    c.add_argument("path")
     a = ap.parse_args()
     if a.cmd == "build":
         build(a.inputs, Path(a.out), not a.raw)
+    elif a.cmd == "check":
+        check(Path(a.path))
     else:
         info(Path(a.path))
 

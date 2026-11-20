@@ -6,6 +6,7 @@ draw needed that the precache had not built ("MISS (not precached)" lines of LM_
     python tools/pipelines/verify.py --work <scratch dir> [--presets vanilla,enh_low,enh_high,enh_ultra]
         [--routes opening,tour,hunt,...] [--user-ini <settings.ini>] [--lock <file>]
         [--exe build/windows-clang/lmrecomp.exe] [--disc orig/GLME01.iso] [--list <pipelines.bin>]
+        [--allow-misses]
 
 Runs one game at a time (each in its own scratch APPDATA / card folder, muted, no console window;
 only the process it started is ended). --lock <file>: a lock file shared with other users of the
@@ -15,6 +16,10 @@ order, ghost captures and the room-clear treasure, the lab, events, bosses, the 
 
 Each run's pipeline_cache.db holds everything it used: merge them into the list with
 `pipelines.py build -o data/pipelines.bin data/pipelines.bin <work>/*/*/app/*/pipeline_cache.db`.
+
+Exits 1 when a route is incomplete (fewer presents than its last guest frame), when its log has a
+`[hang]` line or the crash handler's signal/exception banner, or when it has a pipeline miss.
+--allow-misses drops only the miss condition: a sweep expects the misses it is adding to the list.
 """
 import argparse
 import json
@@ -110,6 +115,16 @@ def take_lock(lock: Path, name: str):
             time.sleep(15)
 
 
+def log_status(text):
+    """A run's failure marks and its last status line: a route that ended early is otherwise only
+    visible as a frame count, and the log is what says where it stopped."""
+    lines = text.splitlines()
+    last = next((l.strip() for l in reversed(lines) if "[frame]" in l and "presents" in l),
+                "(no frame status line)")
+    return {"last": last, "hang": any("[hang]" in l for l in lines),
+            "crash": any("=== signal " in l or "=== exception " in l for l in lines)}
+
+
 def run(a, preset, route, ini, spec):
     env_extra, inp, frames = spec
     d = Path(a.work) / preset / route
@@ -163,6 +178,7 @@ def run(a, preset, route, ini, spec):
          "startup_s": float(start.group(1)) if start else None, "startup_pipelines": int(start.group(2)) if start else None,
          "presents": int(frames_seen[-1]) if frames_seen else 0}
     r["complete"] = r["presents"] >= frames  # false: crashed or timed out before the route's end
+    r.update(log_status(text))
     (d / "misses.txt").write_text("\n".join(misses) + "\n", encoding="utf-8")
     (d / "result.json").write_text(json.dumps(r), encoding="utf-8")
     print(json.dumps(r), flush=True)
@@ -187,6 +203,8 @@ def main():
     ap.add_argument("--stall-seconds", type=float, default=600,
                     help="end a run whose log stayed silent this long (a hang; LM_PIPELINE_LOG logs every 5 s)")
     ap.add_argument("--resume", action="store_true", help="keep runs an earlier check into --work finished")
+    ap.add_argument("--allow-misses", action="store_true",
+                    help="do not fail on pipeline misses (a sweep expects the ones it adds to the list)")
     a = ap.parse_args()
     root = Path(a.data_root)
     a.disc = a.disc or str(root / "orig/GLME01.iso")
@@ -204,10 +222,33 @@ def main():
                 continue
             results.append(run(a, preset, route, presets[preset], rs[route]))
     (Path(a.work) / "results.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+    failed = []
+    for r in results:
+        # An older result.json (--resume) predates the marks: take them from the run's log.
+        log = Path(a.work) / r["preset"] / r["route"] / "log.txt"
+        marks = ({k: r[k] for k in ("last", "hang", "crash")} if "last" in r else
+                 log_status(log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""))
+        reasons = []
+        if not r["complete"]:
+            reasons.append(f"incomplete, {r['presents']} of {rs[r['route']][2]} frames")
+        if r["misses"] and not a.allow_misses:
+            reasons.append(f"{r['misses']} misses")
+        if marks["hang"]:
+            reasons.append("hang")
+        if marks["crash"]:
+            reasons.append("crash")
+        allowed = f", {r['misses']} misses (allowed)" if r["misses"] and a.allow_misses else ""
+        print(f"{r['preset']}/{r['route']}: {marks['last']}{allowed}"
+              + (f" -> {', '.join(reasons)}" if reasons else ""), flush=True)
+        if reasons:
+            failed.append(f"{r['preset']}/{r['route']}")
     for preset in sorted({r["preset"] for r in results}):
         rr = [r for r in results if r["preset"] == preset]
         print(f"{preset}: {sum(r['misses'] for r in rr)} misses over {len(rr)} routes "
               f"({', '.join(f'{r['route']} {r['misses']}' for r in rr)})")
+    if failed:
+        print(f"{len(failed)} of {len(results)} runs failed: {', '.join(failed)}", file=sys.stderr)
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
