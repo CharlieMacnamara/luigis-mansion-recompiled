@@ -844,16 +844,32 @@ bool blendable(Kind kind, const f32* a, const f32* b, int n, float prevTurn = -1
 void eyeOf(const M34& v, float e[3]) {
     for (int c = 0; c < 3; c++) e[c] = -(v[c] * v[3] + v[4 + c] * v[7] + v[8 + c] * v[11]);
 }
-// A camera cut: the eye jumps by more than 250 units or the camera turns by more than 30 degrees
-// within one game frame.
-bool cameraJump(const M34& va, const M34& vb, float* moved = nullptr, float* turned = nullptr) {
+// A camera cut is a discontinuity, not motion: the eye jumps, or the camera turns, far beyond the
+// step the same camera took the game frame before. These are the only thresholds (main view, every
+// other view, the shadow light): a fast camera (a boss fight's, Bogmire's graveyard, a whip-pan)
+// moves or turns a lot every frame and is not a cut. A jump over kCutMoveAlways is always one: a
+// teleport whose camera first moved a few hundred units passed the motion test.
+// No previous step (the first game frame, a view or light that just appeared): pass 0. That is the
+// rule without history, which can only over-report a cut (show one game frame unblended), never
+// blend across a discontinuity.
+constexpr float kCutMove = 250.0f;          // eye move in one game frame (units)
+constexpr float kCutTurn = 30.0f;           // turn in one game frame (degrees)
+constexpr float kCutMoveMotion = 3.0f;      // ... and more than this many times the step before
+constexpr float kCutMoveSlack = 60.0f;      // ... plus this many units
+constexpr float kCutTurnMotion = 3.0f;      // (degrees; same shape as the move term)
+constexpr float kCutTurnSlack = 8.0f;
+constexpr float kCutMoveAlways = 1500.0f;   // a teleport, whatever the camera did before
+bool cameraCut(const M34& va, const M34& vb, float prevMove, float prevTurn, float* moved = nullptr, float* turned = nullptr) {
     float ea[3], eb[3], dot = 0, de = 0;
     eyeOf(va, ea);
     eyeOf(vb, eb);
     for (int c = 0; c < 3; c++) dot += va[8 + c] * vb[8 + c], de += (ea[c] - eb[c]) * (ea[c] - eb[c]);
-    if (moved) *moved = std::sqrt(de);
-    if (turned) *turned = std::acos(std::clamp(dot, -1.0f, 1.0f)) * 57.2958f;
-    return !(std::sqrt(de) <= 250.0f) || !(dot >= 0.866f);
+    const float m = std::sqrt(de);
+    const float t = std::acos(std::clamp(dot, -1.0f, 1.0f)) * 57.2958f;
+    if (moved) *moved = m;
+    if (turned) *turned = t;
+    return (m > kCutMove && m > kCutMoveMotion * prevMove + kCutMoveSlack) || m > kCutMoveAlways ||
+           (t > kCutTurn && t > kCutTurnMotion * prevTurn + kCutTurnSlack);
 }
 
 // Texture scrolls, whatever their scale (b.texMode / texShift). A texture matrix whose
@@ -1108,8 +1124,9 @@ void pairTapes(const Tape& a, Tape& b) {
         bool otherMain = false;
         if (qa >= 0 && a.mainView < a.views.size() && qa != s32(a.mainView)) {
             float m2 = 0, t2 = 0;
-            cameraJump(a.views[a.mainView], b.views[b.mainView], &m2, &t2);
-            otherMain = m2 > 250.0f || t2 > 30.0f;
+            // (a's main camera is another view, so it has no step of its own to compare with: 0.)
+            cameraCut(a.views[a.mainView], b.views[b.mainView], 0.0f, 0.0f, &m2, &t2);
+            otherMain = m2 > kCutMove || t2 > kCutTurn;
         }
         // The view structure changed under the main camera (a view appeared or vanished and the main
         // view moved to another index): the other views' order-based keys paired the wrong cameras
@@ -1119,16 +1136,12 @@ void pairTapes(const Tape& a, Tape& b) {
         const bool restructured = a.views.size() != b.views.size() && a.mainView != 0xFFFF && b.mainView != a.mainView;
         if (qa < 0 || otherMain || restructured) b.cut = true;
         else if (rigidView(a.views[qa].data()) && rigidView(b.views[b.mainView].data())) {
-            cameraJump(a.views[qa], b.views[b.mainView], &moved, &turned);
-            b.camMove = moved, b.camTurn = turned;
             // A cut is a discontinuity: far beyond what the camera did the frame before. A fast camera
             // (a boss fight's, Bogmire's graveyard) moves or turns a lot every frame and is not a cut:
             // treating it as one showed whole game frames without interpolation (the background
-            // hitched).
-            // (Over 1500 units in one game frame is always a cut: a teleport whose camera first moved a
-            // few hundred units passed the 3x test.)
-            b.cut = (moved > 250.0f && moved > 3.0f * a.camMove + 60.0f) || moved > 1500.0f ||
-                    (turned > 30.0f && turned > 3.0f * a.camTurn + 8.0f);
+            // hitched). The motion term is a's own (camMove / camTurn, this view's previous step).
+            b.cut = cameraCut(a.views[qa], b.views[b.mainView], a.camMove, a.camTurn, &moved, &turned);
+            b.camMove = moved, b.camTurn = turned;
         }
         if (sTrace && (a.views.size() != b.views.size() || qa != s32(a.mainView)))
             log("[interp] tape %llu: views %zu -> %zu, main %d -> %u (paired with %d), moved %.0f turned %.0f, cut %d",
@@ -3356,14 +3369,18 @@ const ViewPair* viewPair(const Tape& a, u16 qa, const Tape& b, u16 qb, float alp
     ViewPair vp{key, false, false};
     vp.va = a.views[qa], vp.vb = b.views[qb];
     {
-        float ea[3], eb[3], dot = 0, de = 0;
-        for (int c = 0; c < 3; c++) {
-            ea[c] = -(vp.va[c] * vp.va[3] + vp.va[4 + c] * vp.va[7] + vp.va[8 + c] * vp.va[11]);
-            eb[c] = -(vp.vb[c] * vp.vb[3] + vp.vb[4 + c] * vp.vb[7] + vp.vb[8 + c] * vp.vb[11]);
-            dot += vp.va[8 + c] * vp.vb[8 + c];
-            de += (ea[c] - eb[c]) * (ea[c] - eb[c]);
+        // This view's own step over the game frame before (its partner in a.pairedWith): on a
+        // whip-pan the main camera blends, so every other view and the follow light must follow the
+        // same motion too, or their draws stay at the previous placement for the interval. A view
+        // with no previous step (it just appeared) passes 0: the rule without history over-reports
+        // a cut at worst, it never blends across a discontinuity.
+        float prevMove = 0, prevTurn = 0, moved = 0, turned = 0;
+        if (const Tape* pa = a.pairedWith; pa && a.viewToA.size() > qa) {
+            const s32 q2 = a.viewToA[qa];
+            if (q2 >= 0 && u32(q2) < pa->views.size() && rigidView(a.views[qa].data()) && rigidView(pa->views[q2].data()))
+                cameraCut(pa->views[q2], a.views[qa], 0.0f, 0.0f, &prevMove, &prevTurn);
         }
-        vp.cut = std::sqrt(de) > 250.0f || dot < 0.866f;
+        vp.cut = cameraCut(vp.va, vp.vb, prevMove, prevTurn, &moved, &turned);
         // The main camera: its cut decision is the tape's (continuity, pairTapes).
         if (qb == b.mainView && b.viewToA.size() > qb && b.viewToA[qb] == s32(qa)) vp.cut = b.cut;
         // Another view (its own key) seen through the very camera of b's main view, paired with a view
@@ -3374,8 +3391,7 @@ const ViewPair* viewPair(const Tape& a, u16 qa, const Tape& b, u16 qb, float alp
                  b.viewToA[b.mainView] >= 0 && diff12(b.views[qb].data(), b.views[b.mainView].data()) < 1e-3f)
             return viewPair(a, u16(b.viewToA[b.mainView]), b, b.mainView, alpha);
         if (sLogSnaps)
-            log("[interp]   view pair a%u b%u: eye moved %.0f, turned %.1f deg%s", qa, qb, std::sqrt(de),
-                std::acos(std::clamp(dot, -1.0f, 1.0f)) * 57.2958f, vp.cut ? " CUT" : "");
+            log("[interp]   view pair a%u b%u: eye moved %.0f, turned %.1f deg%s", qa, qb, moved, turned, vp.cut ? " CUT" : "");
     }
     // The in-between camera: rotation slerped, eye moved in a straight line (blending the view
     // matrix's translation would move the eye along an arc while the camera turns).
@@ -3403,15 +3419,15 @@ void makeLightPair(const Tape& a, const Tape& b, float alpha) {
     sLightPair = {};
     if (!a.shadow.valid || !b.shadow.valid) return;
     {  // another light took over (flashlight <-> room light, lightning): no blend
-        float ea[3], eb[3], dot = 0, de = 0;
-        const M34 &la = a.shadow.lv, &lb = b.shadow.lv;
-        for (int c = 0; c < 3; c++) {
-            ea[c] = -(la[c] * la[3] + la[4 + c] * la[7] + la[8 + c] * la[11]);
-            eb[c] = -(lb[c] * lb[3] + lb[4 + c] * lb[7] + lb[8 + c] * lb[11]);
-            dot += la[8 + c] * lb[8 + c];
-            de += (ea[c] - eb[c]) * (ea[c] - eb[c]);
-        }
-        if (std::sqrt(de) > 250.0f || dot < 0.866f) return;
+        // Same cut test as the cameras, with this light's own previous step (a.pairedWith's light
+        // view): on a fast follow-light pan the light is moving, not switched, and the caster pass
+        // and its receivers must keep following it or the shadow chain snaps at 30 Hz. No previous
+        // step: 0, which over-reports a cut at worst.
+        float prevMove = 0, prevTurn = 0;
+        if (a.pairedWith && a.pairedWith->shadow.valid && rigidView(a.shadow.lv.data()) &&
+            rigidView(a.pairedWith->shadow.lv.data()))
+            cameraCut(a.pairedWith->shadow.lv, a.shadow.lv, 0.0f, 0.0f, &prevMove, &prevTurn);
+        if (cameraCut(a.shadow.lv, b.shadow.lv, prevMove, prevTurn)) return;
     }
     M34 ia, ib;
     if (!rigidView(a.shadow.lv.data()) || !rigidView(b.shadow.lv.data()) || !invertAffine(a.shadow.lv.data(), ia.data()) ||
@@ -5049,6 +5065,44 @@ void replayPair(const Tape* a, const Tape& b, float alpha, void* dump) {
                 // frame apart from its shadow lookup, and the shadow would swim).
                 ok = true;
                 for (int k = 0; k < p.count && ok; k++) ok = std::isfinite(va[k]) && std::isfinite(vb[k]);
+            } else if (p.role == 0 && ((p.kind == Kind::PosMtx && p.count == 12) || (p.kind == Kind::NrmMtx && p.count == 9)) &&
+                       q.view < a->views.size() && p.view < b.views.size() && rigidView(a->views[q.view].data()) &&
+                       rigidView(b.views[p.view].data())) {
+                // No camera pair for this value (the partner was drawn under another view, or its view
+                // has none): the view-space rule has no motion memory and made the opening's crane
+                // shots snap every game frame (blendableWorld). Each patch's own view carries it into
+                // world space, where only the object's own motion is tested.
+                M34 ia, ib;
+                if (!invertAffine(a->views[q.view].data(), ia.data()) || !invertAffine(b.views[p.view].data(), ib.data())) {
+                    ok = blendable(p.kind, va, vb, p.count);
+                } else if (p.kind == Kind::PosMtx) {
+                    M34 wa, wb;
+                    compose(ia.data(), va, wa.data());
+                    compose(ib.data(), vb, wb.data());
+                    const float step = placeStep(wa.data(), wb.data(), ctr);
+                    if (b.worldStep) b.worldStep[i].store(step, std::memory_order_relaxed);
+                    const float prevStep = a->worldStep ? a->worldStep[j].load(std::memory_order_relaxed) : -1.0f;
+                    const float prevTurn = turnPolicy(p, noteTurn(a, j, b, i, wa.data(), wb.data(), 4));
+                    ok = forced || blendableWorld(wa.data(), wb.data(), viewDist(vb, ctr), prevStep, prevTurn, p.tumble, ctr);
+                } else {
+                    // Normals turn with their model (the paired-view branch above): world normals, same
+                    // flip and twist resolution; blendable's translation term never applied to them.
+                    f32 na[9], nb[9];
+                    for (int c2 = 0; c2 < 3; c2++)
+                        for (int r = 0; r < 3; r++) {
+                            na[3 * r + c2] =
+                                a->views[q.view][r] * va[c2] + a->views[q.view][4 + r] * va[3 + c2] + a->views[q.view][8 + r] * va[6 + c2];
+                            nb[3 * r + c2] =
+                                b.views[p.view][r] * vb[c2] + b.views[p.view][4 + r] * vb[3 + c2] + b.views[p.view][8 + r] * vb[6 + c2];
+                        }
+                    const float prevTurn = turnPolicy(p, noteTurn(a, j, b, i, na, nb, 3));
+                    const bool skew = skewFlip(na, nb, 3);
+                    if (!skew) {
+                        resolveFlip(na, nb, 3);
+                        untwist(na, nb, 3);
+                    }
+                    ok = forced || skew || blendable(Kind::NrmMtx, na, nb, 9, prevTurn);
+                }
             } else {
                 ok = blendable(p.kind, va, vb, p.count);
             }
@@ -5940,15 +5994,17 @@ bool replay(bool final) {
     }
     const double elapsed = std::chrono::duration<double>(Clock::now() - sStatsStart).count();
     if (elapsed >= 5.0) {
+        const u32 abandonedLists = detail::takeAbandonedLists();
         log("[interp] presented %.1f fps, game %.1f fps (shown %.1f), tape %.0f KiB + arrays %.0f KiB + new texture copies %.0f KiB, "
             "per tape %.0f paired / %.0f unpaired / %.0f untagged values; per present %u blended / %u snapped / %u from the newest "
-            "frame under the camera; %u cut presents; tape close %.2f ms (guest: arrays %.2f, "
+            "frame under the camera; %u cut presents, %u unparsed vertex lists abandoned; tape close %.2f ms (guest: arrays %.2f, "
             "copy %.2f, pairing %.2f, identity check %.2f, cut %.2f), replay %.2f ms (host); shown %.1f ms behind the newest game frame, %u stalls, %u resyncs; phase lock +%.1f ms (%u wraps)",
             sPresented / elapsed, sStatsSeq ? double(sLastPresent.newestSeq - sStatsSeq) / elapsed : 0.0, sTapes / elapsed, sTapes ? double(sTapeBytes) / sTapes / 1024.0 : 0.0,
             sTapes ? double(sArrayBytes) / sTapes / 1024.0 : 0.0, sTapes ? double(sTexBytes) / sTapes / 1024.0 : 0.0,
             sTapes ? double(sPairedSum) / sTapes : 0.0,
             sTapes ? double(sUnpairedSum) / sTapes : 0.0, sTapes ? double(sUntaggedSum) / sTapes : 0.0,
-            sPresented ? sBlended / sPresented : 0, sPresented ? sSnapped / sPresented : 0, sPresented ? sCamOnly / sPresented : 0, sCuts, sTapes ? double(sGuestUs) / sTapes / 1000.0 : 0.0,
+            sPresented ? sBlended / sPresented : 0, sPresented ? sSnapped / sPresented : 0, sPresented ? sCamOnly / sPresented : 0, sCuts,
+            abandonedLists, sTapes ? double(sGuestUs) / sTapes / 1000.0 : 0.0,
             sTapes ? double(sPhaseUs[0]) / sTapes / 1000.0 : 0.0, sTapes ? double(sPhaseUs[1]) / sTapes / 1000.0 : 0.0,
             sTapes ? double(sPhaseUs[2]) / sTapes / 1000.0 : 0.0, sTapes ? double(sPhaseUs[3]) / sTapes / 1000.0 : 0.0,
             sTapes ? double(sPhaseUs[4]) / sTapes / 1000.0 : 0.0,

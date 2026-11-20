@@ -326,6 +326,9 @@ void xfMatrixWritten(u32 addr, u32 words);
 void noteDrawColor(u32 at, u32 reg, u8 type);
 void drawLog(const char* fmt, ...);  // LM_INTERP_DRAWS
 u8* captureBytes();  // the capture buffer (tape offsets index it)
+// Unparsed vertex lists abandoned since the last call (the list stays abandoned by design: its later
+// draws cannot be sized). The `[interp]` stats window prints this count (interp_vtx.cpp).
+u32 takeAbandonedLists();
 // This tape's texture/TLUT copies (kept alive by the tape) and the bytes newly copied.
 void texEndTape(std::vector<std::shared_ptr<const std::vector<u8>>>& keep, u64& copiedBytes);
 // Path check (LM_TRACK_LOG, game side: tags.cpp): world places of the player (0-2), the Poltergust

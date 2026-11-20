@@ -21,7 +21,9 @@
 #include <dolphin/gx.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <bitset>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -71,6 +73,23 @@ u32 sPendingPos = 0;
 u32 sParseTapeBase = ~0u;  // tape offset of the display list being parsed (~0: raw stream)
 u32 sBadOp = 0;  // last unparseable opcode | 0x100 if in the raw stream | offset << 12
 u32 sUnparsed = 0, sDlCpWrites = 0, sAuroraInDl = 0, sStreamMtxLoads = 0, sStreamIndexedLoads = 0;
+// Abandoned since the stats line last read them (detail::takeAbandonedLists, host thread).
+std::atomic<u32> sAbandonedLists{0};
+bool sNewDefect = false;  // a defect kind was reported since the last tape (the counts line follows it)
+
+// A list that cannot be sized stops the scan there (deliberate: the tail's draws cannot be sized),
+// so each distinct defect is reported once per session: by its key (the failing opcode and format,
+// bit 8: the raw stream, sBadOp & 0xFFF) instead of by the first 20 events, which repeats of one
+// kind used up while the 21st kind never printed.
+void noteBadOp(u32 op, u32 at, bool partial) {
+    sBadOp = op | (partial ? 0x100u : 0u) | (at << 12);
+    static std::bitset<4096> seen;
+    const u32 kind = sBadOp & 0xFFFu;
+    if (seen.test(kind)) return;
+    seen.set(kind);
+    sNewDefect = true;
+    log("[interp] vertex scan: unparsed %s stream at +%u, bad op %X", partial ? "raw" : "list", at, kind);
+}
 
 bool inMem1(u32 a) { return (a >> 28) == 0x8 || (a >> 28) == 0xC; }
 
@@ -327,6 +346,8 @@ u32 parse(const u8* p, u32 size, bool partial) {
             const u32 count = be16(i + 1);
             if (vs == 0 && count != 0) {
                 sUnparsed++;
+                sAbandonedLists.fetch_add(1, std::memory_order_relaxed);
+                noteBadOp(op, i, partial);
                 return size;
             }
             len = 3 + count * vs;
@@ -334,10 +355,13 @@ u32 parse(const u8* p, u32 size, bool partial) {
         } else if (op == GX_AURORA) {  // only in display lists the game recorded through Aurora
             sAuroraInDl++;
             sUnparsed++;
+            sAbandonedLists.fetch_add(1, std::memory_order_relaxed);
+            noteBadOp(op, i, partial);
             return size;
         } else {
             sUnparsed++;
-            sBadOp = op | (partial ? 0x100 : 0) | (i << 12);
+            sAbandonedLists.fetch_add(1, std::memory_order_relaxed);
+            noteBadOp(op, i, partial);
             static int dumped = 0;
             if (std::getenv("LM_INTERP_TRACE") && dumped++ < 3) {
                 char buf[400];
@@ -350,6 +374,8 @@ u32 parse(const u8* p, u32 size, bool partial) {
         if (i + len > size) {
             if (partial) return i;
             sUnparsed++;
+            sAbandonedLists.fetch_add(1, std::memory_order_relaxed);
+            noteBadOp(op, i, partial);
             return size;
         }
         i += len;
@@ -498,7 +524,10 @@ void vtxBegin(u32 prim, u32 fmt, u32 nVerts, bool perspective) {
     sImm.count = nVerts;
     sImm.size = vs;
     sImm.bytes.clear();
-    if (!sImm.active && nVerts != 0) sUnparsed++;
+    if (!sImm.active && nVerts != 0) {
+        sUnparsed++;
+        sAbandonedLists.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void vtxBytes(u32 v, int size) {
@@ -615,15 +644,16 @@ void vtxEndTape(u8* tape, u32 size, std::vector<std::vector<u8>>& keep, u64& sna
     sCmds.clear();
     sSnaps.clear();
     sSnapOf.clear();
-    if (sUnparsed || sDlCpWrites || sStreamMtxLoads || sStreamIndexedLoads) {
-        static u32 logged = 0;
-        if (logged++ < 20)
-            log("[interp] vertex scan: %u unparsed streams (%u with Aurora commands), %u CP layout writes, %u matrix "
-                "loads and %u indexed loads in lists/raw writes (last bad op %X)",
-                sUnparsed, sAuroraInDl, sDlCpWrites, sStreamMtxLoads, sStreamIndexedLoads, sBadOp);
-        sUnparsed = sDlCpWrites = sAuroraInDl = sStreamMtxLoads = sStreamIndexedLoads = 0;
+    if (sNewDefect) {
+        log("[interp] vertex scan: %u unparsed streams (%u with Aurora commands), %u CP layout writes, %u matrix "
+            "loads and %u indexed loads in lists/raw writes (last bad op %X)",
+            sUnparsed, sAuroraInDl, sDlCpWrites, sStreamMtxLoads, sStreamIndexedLoads, sBadOp);
+        sNewDefect = false;
     }
+    sUnparsed = sDlCpWrites = sAuroraInDl = sStreamMtxLoads = sStreamIndexedLoads = 0;
 }
+
+u32 takeAbandonedLists() { return sAbandonedLists.exchange(0, std::memory_order_relaxed); }
 
 }  // namespace detail
 
