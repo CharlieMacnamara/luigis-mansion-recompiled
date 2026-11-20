@@ -15,6 +15,7 @@
 // Every tape starts by loading the current arrays, so it never depends on another
 // tape's copies.
 #include "recomp/gx_bridge.h"
+#include "recomp/guest_util.h"
 #include "recomp/hle.h"
 #include "recomp/interp.h"
 
@@ -91,8 +92,6 @@ void noteBadOp(u32 op, u32 at, bool partial) {
     log("[interp] vertex scan: unparsed %s stream at +%u, bad op %X", partial ? "raw" : "list", at, kind);
 }
 
-bool inMem1(u32 a) { return (a >> 28) == 0x8 || (a >> 28) == 0xC; }
-
 void emitLoad(int slot) {
     Binding& b = sBind[slot];
     const u32 at = mark();
@@ -126,7 +125,10 @@ void use(int slot, u32 idxLo, u32 idxEnd, u32 extra) {
     }
     Binding& b = sBind[slot];
     u32 extent = idxEnd * b.stride + extra;
-    if (!b.valid || b.cmd < 0 || !inMem1(b.guest)) return;
+    // The game binds every array from its cached heap, so gu::inMem1 (guest_util.h) is the test
+    // the copies below need. The 0xC0.. nibble test it replaces also took 0xCC008000 MMIO for an
+    // array and copied the MEM1 bytes its low 25 bits alias.
+    if (!b.valid || b.cmd < 0 || !gu::inMem1(b.guest)) return;
     const u32 phys = b.guest & 0x01FFFFFF;
     if (phys >= kMem1Size) return;
     extent = std::min(extent, kMem1Size - phys);
@@ -199,7 +201,7 @@ u16 sSlotAny = 0;
 void boxPositions(int fmt, const u8* v, u32 count, u32 vtxSize, u32 offset, u32 idxSize) {
     const bool pnIdx = gx::vtxDesc(GX_VA_PNMTXIDX) == GX_DIRECT;
     const Binding& b = sBind[0];
-    if (!b.valid || !inMem1(b.guest) || b.stride == 0) return;
+    if (!b.valid || !gu::inMem1(b.guest) || b.stride == 0) return;
     u8 cnt = 0, type = 0, frac = 0;
     if (!gx::vtxAttrFormat(fmt, GX_VA_POS, cnt, type, frac)) return;
     static constexpr u32 kSize[] = {1, 1, 2, 2, 4};
@@ -741,7 +743,7 @@ u32 sFrameNo = 0;
 // array is not in main memory.
 const u8* snapCopy(int slot, u32 need) {
     const Binding& b = sBind[slot];
-    if (!b.valid || !inMem1(b.guest)) return nullptr;
+    if (!b.valid || !gu::inMem1(b.guest)) return nullptr;
     const u32 phys = b.guest & 0x01FFFFFF;
     if (phys >= kMem1Size) return nullptr;
     need = std::min(need, kMem1Size - phys);
@@ -791,7 +793,7 @@ u32 needBytes(int slot, const Need& n) { return n.end * sBind[slot].stride + n.e
 
 void noteLive(int slot, const Need& n) {
     const Binding& b = sBind[slot];
-    if (!b.valid || !inMem1(b.guest)) return;
+    if (!b.valid || !gu::inMem1(b.guest)) return;
     const u32 base = b.guest & 0x01FFFFFF;
     sDrawLive.push_back({base + n.lo * b.stride, base + needBytes(slot, n)});
 }
@@ -947,7 +949,7 @@ void snapBegin(u32 fmt, u32 nVerts) {
         const int slot = a == GX_VA_NBT ? GX_VA_NRM - GX_VA_POS : s;
         if (!snap || slot != s) continue;
         // Placeholder load of the live array, re-pointed at the copy once the indices are known.
-        if (!sBind[slot].valid || !inMem1(sBind[slot].guest) || vs == 0) {
+        if (!sBind[slot].valid || !gu::inMem1(sBind[slot].guest) || vs == 0) {
             if (sSnapBound[slot]) {
                 GXSetArray(GXAttr(a), hostp(sBind[slot].guest), 0, u8(sBind[slot].stride), false);
                 sSnapBound[slot] = nullptr;

@@ -353,6 +353,18 @@ HLE(OSJamMessage) {
 HLE(OSReceiveMessage) {
     const u32 mq = c.r[3], out = c.r[4], flags = c.r[5];
     if (traceMq() && mq != 0x803A3608) log("[mq] recv %08X flags %u (lr %08X) used %u", mq, flags, c.lr, rd32(mq + 0x1C));
+    // As OSSendMessage: a queue that was never OSInitMessageQueue'd has capacity 0, and the `%`
+    // below would divide by 0 (and the wait loop would never see it fill). The SDK returns FALSE.
+    const u32 count = rd32(mq + 0x14);
+    if (count == 0) {
+        static bool sLogged = false;
+        if (!sLogged) {
+            sLogged = true;
+            log("[mq] OSReceiveMessage on queue %08X with capacity 0 (never initialised?): no message", mq);
+        }
+        c.r[3] = 0;
+        return;
+    }
     while (rd32(mq + 0x1C) == 0) {
         if (!(flags & 1)) {
             c.r[3] = 0;
@@ -360,7 +372,7 @@ HLE(OSReceiveMessage) {
         }
         sched::sleepOn(mq + 8);
     }
-    const u32 count = rd32(mq + 0x14), first = rd32(mq + 0x18);
+    const u32 first = rd32(mq + 0x18);
     if (out) wr32(out, rd32(rd32(mq + 0x10) + first * 4));
     wr32(mq + 0x18, (first + 1) % count);
     wr32(mq + 0x1C, rd32(mq + 0x1C) - 1);

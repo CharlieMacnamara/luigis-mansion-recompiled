@@ -355,7 +355,11 @@ bool roomVisible(int room) {
 Ctx* sCtx = nullptr;  // guest context of the current onMainView (for the game's room-lit test)
 std::unordered_map<int, bool> sLitCache;
 bool roomLit(int room) {
-    if (room < 0 || room >= 128) return false;
+    // The room object array (lbl_804D8178) is indexed by the same room id as the room table, so it
+    // is bounded by that table's 80 entries (enhanced_lighting.h kRoomCount; lbl_804D8170). 128 was
+    // the old room-table bound and read the array's neighbours: a room id byte (0x803A3CA0 +0xC
+    // >> 24) runs 0..255.
+    if (room < 0 || u32(room) >= enh::kRoomCount) return false;
     const auto it = sLitCache.find(room);
     if (it != sLitCache.end()) return it->second;
     const u32 rooms = rd32(VA(0x804D8178));
@@ -394,7 +398,7 @@ void onMainView(Ctx& c) {
     if (sRoomOn) {
         const u32 rooms = rd32(VA(0x804D8178));
         const u32 room = rd32(VA(0x803A3CA0) + 0xC) >> 24;
-        if (gu::inMem1(rooms) && room < 0x80) {
+        if (gu::inMem1(rooms) && room < enh::kRoomCount) {
             const u32 f = rooms + room * 0x14C + 6;
             if (!(rd8(f) & 0x80)) {
                 wr8(f, rd8(f) | 0x80);

@@ -68,7 +68,6 @@ const Spawnable kList[] = {
     {178, "dmario2", "Mario in the painting (dmario model)", true, nullptr},
 };
 
-#define kTypeTable VA(0x8033B590)
 #define kModelRegistry VA(0x8034E46C)
 
 std::atomic<int> sRequest{-1};  // index into kList
@@ -78,7 +77,18 @@ char sStatus[160] = "";
 u32 sEnvRetry = 0, sEnvRetryAt = 0;  // LM_SPAWN of an unlisted type whose model was still loading
 
 bool modelReady(Ctx& c, u32 type) {
-    const u32 model = rd32(kTypeTable + 0x1C * type);
+    // lbl_8033B590 holds 382 entries of 0x1C (guest_util.h kTypeCount) and ends at 0x8033DF58,
+    // where the model-name strings begin: type 390 read its model index out of those bytes, and
+    // kModelRegistry + 0x34 * that word landed anywhere in the host window (rd32 masks the address).
+    if (type >= gu::kTypeCount) {
+        static bool sLogged = false;
+        if (!sLogged) {
+            sLogged = true;
+            log("[spawn] type %u refused: the character table (lbl_8033B590) has %u entries", type, gu::kTypeCount);
+        }
+        return false;
+    }
+    const u32 model = rd32(gu::typeEntry(type) + gu::kTypeModel);
     const u32 e = kModelRegistry + 0x34 * model;
     if (rd32(e + 8)) return true;
     if (rd32(e + 0x30) == 0) gu::call(c, GU_SYM("fn_800620F4__Fi"), {model});
@@ -233,11 +243,11 @@ void spawnFrame(Ctx& c) {
                 bool listed = false;
                 for (size_t i = 0; i < std::size(kList); i++)
                     if (kList[i].type == type) sRequest = int(i), listed = true;
-                if (!listed && type < 400) {  // any type (testing, e.g. the colour variants' types)
+                if (!listed) {  // any type (testing, e.g. the colour variants' types); modelReady bounds it
                     static Spawnable sAny{0, "type", "test", true, nullptr};
                     sAny.type = type;
                     if (modelReady(c, type)) spawnNow(c, sAny);
-                    else sEnvRetry = type, sEnvRetryAt = now + 30;
+                    else if (type < gu::kTypeCount) sEnvRetry = type, sEnvRetryAt = now + 30;
                 }
             }
             if (sEnvRetry && now == sEnvRetryAt) {

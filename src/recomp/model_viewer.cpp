@@ -489,18 +489,22 @@ void listDisc(const std::string& dir, int depth) {
 // Ghost model archives, from the game's tables: actor types (lbl_8033B590, 0x1C each: model id,
 // flags; flag 8 = drawn in the ghost layer, see fn_80060E70) and models (lbl_8034E46C, 0x34
 // each, archive path first). Archives also used by non-ghost types (Luigi's) are left out.
+// Each loop stops at its own table's count (guest_util.h kTypeCount, kModelCount): the old 400 read
+// the .data symbols after both tables, so only archives those past-end words happened to spell out
+// leave the catalogue's "Ghost effects" default.
+constexpr u32 kModelCount = 0x106;  // lbl_8034E46C: 0x34 per model, 262 entries (kNumModels, early_luigi.cpp)
 void findGhostArchives() {
     if (!sGhostArchives.empty()) return;
     const u32 types = gu::typeTable(), models = VA(0x8034E46C);
     if (!types || !models) return;
     std::vector<std::string> names;
-    for (u32 i = 0; i < 400; i++) {
+    for (u32 i = 0; i < kModelCount; i++) {
         const u32 p = rd32(models + i * 0x34);
         if (!gu::inMem1(p) || rd8(p) != '/') break;
         names.emplace_back(reinterpret_cast<const char*>(hostp(p)));
     }
     std::set<std::string> ghost, other;
-    for (u32 i = 0; i < 400; i++) {
+    for (u32 i = 0; i < gu::kTypeCount; i++) {
         const u32 e = types + i * gu::kTypeStride, name = rd32(e + gu::kTypeName);
         if (!gu::inMem1(name)) break;
         const u32 model = rd32(e + gu::kTypeModel);
