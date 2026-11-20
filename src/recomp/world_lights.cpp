@@ -215,7 +215,9 @@ const char* emitterName(u32 em) {
 // (tools/jmp_dump.py): s32 count, s32 fields, s32 data offset, u32 entry size; per field u32 name
 // hash, u32 mask, u16 offset, u8 shift, u8 type (0 int, 1 string of 32 bytes, 2 float).
 #define kCurMapNo VA(0x804D80C8)  // sCurMapNo
-int sLampsMap = -1;                // map the lamp list was built for
+int sLampsMap = -1;                // map the lamp list belongs to
+bool sLampsReady = false;          // its lamp tables are read (a failed read is retried next frame)
+bool sLampFailLogged = false;      // the map's read failure was already logged (one line per visit)
 
 u32 jmpHash(const char* s) {
     u32 h = 0;
@@ -281,13 +283,30 @@ bool lampModel(const std::string& m, bool& chandelier) {
 
 void buildLamps() {
     const int map = s32(rd32(kCurMapNo));
-    if (map == sLampsMap || rd32(VA(0x804D8170)) == 0) return;
-    sLampsMap = map;
-    sLamps.clear();
-    sRoomColor.clear();
+    if (rd32(VA(0x804D8170)) == 0) return;  // room table not up yet: no room for a lamp to be in
+    if (map != sLampsMap) {
+        // The next map reuses furniture rows and emitter pointers (the ids below are row numbers),
+        // so fades left over from the map just left would show a fitting instantly lit.
+        sLampsMap = map;
+        sLampsReady = false;
+        sLampFailLogged = false;
+        sLamps.clear();
+        sRoomColor.clear();
+        sLampLevel.clear();
+    }
+    if (sLampsReady || map < 0 || map > 20) return;
+    const std::string path = "/Map/map" + std::to_string(map) + ".szp";
+    const rarc::Bytes szp = rarc::readDisc(path.c_str());
     rarc::Archive arc;
-    if (map < 0 || map > 20 || !arc.parse(rarc::decompress(rarc::readDisc(("/Map/map" + std::to_string(map) + ".szp").c_str()))))
+    if (szp.empty() || !arc.parse(rarc::decompress(szp))) {
+        // A read that fails while the disc is busy must not leave the map's fittings dark for the
+        // whole visit: keep sLampsReady false so the next frame tries again (one line, not per frame).
+        if (!sLampFailLogged) {
+            log("[worldlight] map %d: %s failed, retrying", map, szp.empty() ? "archive read" : "archive parse");
+            sLampFailLogged = true;
+        }
         return;
+    }
     if (const rarc::Item* it = arc.find("jmp/objinfo")) {
         const Jmp j{&it->data};
         const JmpField name = j.field("name"), px = j.field("pos_x"), py = j.field("pos_y"), pz = j.field("pos_z");
@@ -320,6 +339,7 @@ void buildLamps() {
             sRoomColor[j.i32v(r, no)] = u32(j.i32v(r, cr) & 0xFF) << 16 | u32(j.i32v(r, cg) & 0xFF) << 8 | u32(j.i32v(r, cb) & 0xFF);
         }
     }
+    sLampsReady = true;
     if (sLog) log("[worldlight] map %d lamps: %zu, %zu room colors", map, sLamps.size(), sRoomColor.size());
 }
 

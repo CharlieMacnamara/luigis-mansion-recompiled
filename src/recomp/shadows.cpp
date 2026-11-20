@@ -9,8 +9,9 @@
 // built by the game from those camera fields, so changing them for the setup call keeps the
 // map, its projection and the light's culling consistent by construction.
 //
-// Widescreen ("Widescreen shadows"): the light's frustum only covers what the 4:3 picture shows;
-// the light's aspect is multiplied by the widescreen ratio for the setup call.
+// Widescreen ("Widescreen shadows"): the light's frustum only covers what the 4:3 picture shows.
+// With the option on, the light's aspect and the view region the any-distance fit has to cover are
+// both widened by the widescreen ratio; off, both stay the 4:3 view the game renders.
 //
 // Any distance ("Shadows at any distance"): outside the flashlight, the gameplay shadow light is
 // a light that follows Luigi (fn_80029050/fn_80028CF0: placed relative to Luigi from the room's
@@ -261,18 +262,22 @@ HLE(fn_8005D984) {
     if (sNoShadow && active) wr32(VA(0x804D07E0) + 4, rd32(VA(0x804D07E0) + 4) & ~0xFFu);
 
     const float aspect = rdf32(cam + kCamAspect);
-    const float wideAspect = r.shadowWidescreen && ws::active() ? aspect / ws::factor() : aspect;
+    // The aspect of the view the shadow light is fitted to: widened with the screen only with
+    // "Widescreen shadows", so off keeps the light on the 4:3 view the game actually renders.
+    const float viewAspect = r.shadowWidescreen && ws::active() ? aspect / ws::factor() : aspect;
     const V3 target = rdv(cam + kCamTarget);
     const float fov = rdf32(cam + kCamLightFov), zNear = rdf32(cam + kCamLightNear), zFar = rdf32(cam + kCamLightFar);
     Fit fit{};
+    // One aspect for the light's own frustum and for the view region the fit samples: the fit must
+    // never cover more of the picture than the light itself does.
     const bool refit = active && perspective && gameplay && r.shadowAnyDistance &&
-                       fitFrustum(cam, wideAspect, aspect / ws::factor(), fit);
+                       fitFrustum(cam, viewAspect, viewAspect, fit);
 
     static u32 sCalls = 0;
     if (sShadowLog && active && (sCalls++ % sShadowLogEvery) == 0) {
         const V3 eye = rdv(cam + kCamEye);
         log("[shadow] k3a %u %s eye %.0f %.0f %.0f at %.0f %.0f %.0f fov %.1f asp %.2f near %.0f far %.0f%s",
-            rd32(VA(0x804D07E0) + 4) & 0xFF, gameplay ? "game" : "other", eye.x, eye.y, eye.z, target.x, target.y, target.z, fov, wideAspect, zNear,
+            rd32(VA(0x804D07E0) + 4) & 0xFF, gameplay ? "game" : "other", eye.x, eye.y, eye.z, target.x, target.y, target.z, fov, viewAspect, zNear,
             zFar, refit ? "" : " (kept)");
         const V3 ve = rdv(cam + kCamViewEye), vt = rdv(cam + kCamViewTarget);
         log("[shadow]   view eye %.0f %.0f %.0f at %.0f %.0f %.0f", ve.x, ve.y, ve.z, vt.x, vt.y, vt.z);
@@ -300,8 +305,10 @@ HLE(fn_8005D984) {
         if (const u32 w = enh::shadowMapWidth()) {
             GXCreateFrameBuffer(w, w * 3 / 4);
             sShadowOffscreen = true;
-            static bool sLogged = false;
-            if (!sLogged) log("[shadow] caster pass offscreen at %ux%u", w, w * 3 / 4), sLogged = true;
+            // Per size, not once per process: "Shadow map size" (and LM_SHADOW_MAP) can change
+            // mid-session, and a log line claiming the old size hides that.
+            static u32 sLoggedW = 0;
+            if (w != sLoggedW) log("[shadow] caster pass offscreen at %ux%u", w, w * 3 / 4), sLoggedW = w;
         }
     }
     ws::setShadowLightSetup(true);
@@ -311,7 +318,7 @@ HLE(fn_8005D984) {
         wrf32(cam + kCamLightNear, fit.zNear);
         wrf32(cam + kCamLightFar, fit.zFar);
     } else {
-        wrf32(cam + kCamAspect, wideAspect);
+        wrf32(cam + kCamAspect, viewAspect);
     }
     callOriginal(c, "fn_8005D984");
     if (active && shadowInterpMode() == 3) {
