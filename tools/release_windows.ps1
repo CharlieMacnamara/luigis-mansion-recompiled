@@ -263,7 +263,7 @@ try {
             if ($answer -notmatch '^[yY]') { throw "stopped: macOS package unavailable ($script:why)" }
             $macNote = $noMacNote
         } else {
-            $assets += @{ File = $macPkg; Platform = "macOS 13+, Apple silicon (M1 or newer), Metal; unsigned" }
+            $assets += @{ File = $macPkg; Platform = "macOS 14+, Apple silicon (M1 or newer), Metal; unsigned" }
             $macNote = "macOS: the package is built by GitHub Actions and is not signed or notarized by Apple. " +
                        "Before the first start run ``xattr -dr com.apple.quarantine`` on the unpacked folder, " +
                        "or right-click LuigisMansionRecomp > Open (see README.txt). The macOS version is community-tested only.`n"

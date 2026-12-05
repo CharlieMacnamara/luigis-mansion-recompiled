@@ -75,11 +75,11 @@ constexpr const char* kLinkerName = "lld-link";
 #define LM_MODULE_ARCH "x86_64"
 #endif
 const std::vector<std::string> kCompileFlags = {
-    "--target=" LM_MODULE_ARCH "-apple-macos13.0", "-std=c++20", "-fPIC", "-fvisibility=hidden",
+    "--target=" LM_MODULE_ARCH "-apple-macos14.0", "-std=c++20", "-fPIC", "-fvisibility=hidden",
     "-ffreestanding", "-nostdinc", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-fno-math-errno",
     "-fno-stack-protector", "-ffp-contract=off", "-funwind-tables", "-Wno-unused-label", "-Wno-unused-variable"};
-const std::vector<std::string> kLinkFlags = {"-dylib", "-arch", LM_MODULE_ARCH, "-platform_version", "macos", "13.0",
-                                             "13.0", "-install_name", "@rpath/lm_game_module.dylib",
+const std::vector<std::string> kLinkFlags = {"-dylib", "-arch", LM_MODULE_ARCH, "-platform_version", "macos", "14.0",
+                                             "14.0", "-install_name", "@rpath/lm_game_module.dylib",
                                              "-undefined", "error", "-dead_strip", "-O1"};
 constexpr const char* kModuleFile = "module.dylib";
 constexpr const char* kObjExt = ".o";

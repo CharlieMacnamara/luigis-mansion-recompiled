@@ -9,7 +9,7 @@ built on your Mac from your own disc image the first time you start it.
 
 REQUIREMENTS
 ------------
-- A Mac with Apple silicon (M1 or newer) running macOS 13 Ventura or newer.
+- A Mac with Apple silicon (M1 or newer) running macOS 14 Sonoma or newer.
 - About 2 GB of free disk space (the game module built at first start, shader caches).
 - Your own Luigi's Mansion disc image (ISO, GCM, RVZ, WIA, GCZ, CISO, NFS, TGC):
     USA (GLME01), European (GLMP01) and/or Japanese (GLMJ01) release.

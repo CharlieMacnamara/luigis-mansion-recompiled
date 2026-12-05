@@ -43,7 +43,7 @@ different folders on macOS. `LM_LLVM_DIR` overrides at run time. The `clang` fir
 
 | Area | Linux | macOS |
 |------|-------|-------|
-| Game module | `module.so`, `ld.lld -shared` | `module.dylib`, `ld64.lld -dylib -arch arm64 -platform_version macos 13.0 13.0 -undefined error -dead_strip` (ad-hoc signed by lld, required on Apple silicon) |
+| Game module | `module.so`, `ld.lld -shared` | `module.dylib`, `ld64.lld -dylib -arch arm64 -platform_version macos 14.0 14.0 -undefined error -dead_strip` (ad-hoc signed by lld, required on Apple silicon) |
 | Settings / install.ini, modules, cards | `~/.config`, `~/.local/share` | `~/Library/Application Support/Luigi's Mansion Recompiled` (both) |
 | GPU caches | `~/.cache` | `~/Library/Caches/Luigi's Mansion Recompiled` |
 | Own path | `/proc/self/exe` | `_NSGetExecutablePath` (`port::selfExePath`) |
@@ -130,7 +130,7 @@ The owner releases from Windows with `tools/release_windows.ps1`; nobody has to 
    whose entries all sit in `LuigisMansionRecompiled-macos-arm64/` and include
    `LuigisMansionRecomp`, `pipelines.bin`, `llvm/bin/clang`, `llvm/bin/ld64.lld`, `README.txt`
    and `NOTICE.md`. Its sha256 is printed, written to `out/<package>.sha256` and goes into the
-   release's download table (row "macOS 13+, Apple silicon (M1 or newer), Metal; unsigned").
+   release's download table (row "macOS 14+, Apple silicon (M1 or newer), Metal; unsigned").
 4. If the run failed, the artifact is missing or a check fails, the script says why and asks
    whether to publish without macOS (the notes then say "macOS: no <ver> package").
 5. `gh release create` tags the built commit (`--target <sha>`) and uploads all packages.

@@ -5,7 +5,7 @@
 # whose clang and ld64.lld are bundled (Homebrew's need libLLVM next to them). Produces
 # <out>/LuigisMansionRecompiled-macos-arm64/ plus .tar.gz and .zip of it. No game data is
 # involved. Fails when anything in the package links a library outside macOS itself, when a
-# binary needs a macOS newer than 13.0, or when the bundled toolchain cannot build and load a
+# binary needs a macOS newer than 14.0, or when the bundled toolchain cannot build and load a
 # game module.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -50,15 +50,15 @@ for b in "$PKG/LuigisMansionRecomp" "$PKG/llvm/bin/clang" "$PKG/llvm/bin/ld64.ll
 done
 [ $bad = 0 ] || exit 1
 
-# README.txt promises macOS 13 Ventura or newer: a newer minimum in the load commands would
+# README.txt promises macOS 14 Sonoma or newer: a newer minimum in the load commands would
 # refuse to start there, so read it with the tool already used above for linkage.
 echo "== minimum macOS"
 bad=0
 for b in "$PKG/LuigisMansionRecomp" "$PKG/llvm/bin/clang" "$PKG/llvm/bin/ld64.lld"; do
     minos=$(otool -l "$b" | awk '/minos/ {print $2; exit}')
     echo "${b#$OUT/}: ${minos:-none}"
-    if [ -z "$minos" ] || [ "${minos%%.*}" -gt 13 ]; then
-        echo "  ^ not macOS 13.0 or older" >&2
+    if [ -z "$minos" ] || [ "${minos%%.*}" -gt 14 ]; then
+        echo "  ^ not macOS 14.0 or older" >&2
         bad=1
     fi
 done
@@ -87,12 +87,12 @@ extern const FuncEntry kOrigTable[] = {{0, nullptr}};
 extern const GameModule kGameModule = {kModuleAbiVersion, "GLME01", kFuncTable, 1u, kSymTable, 1u, kOrigTable, 0u};
 }
 EOF
-FLAGS=(--target=arm64-apple-macos13.0 -std=c++20 -O2 -fPIC -fvisibility=hidden -ffreestanding -nostdinc
+FLAGS=(--target=arm64-apple-macos14.0 -std=c++20 -O2 -fPIC -fvisibility=hidden -ffreestanding -nostdinc
        -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-math-errno -fno-stack-protector -ffp-contract=off
        -funwind-tables -Wno-unused-label -Wno-unused-variable "-I$T/include")
 "$PKG/llvm/bin/clang" "${FLAGS[@]}" -c src/recomp/module_rt.cpp -o "$T/rt.o"
 "$PKG/llvm/bin/clang" "${FLAGS[@]}" -c "$T/table.cpp" -o "$T/table.o"
-"$PKG/llvm/bin/ld64.lld" -dylib -arch arm64 -platform_version macos 13.0 13.0 -install_name @rpath/lm_game_module.dylib \
+"$PKG/llvm/bin/ld64.lld" -dylib -arch arm64 -platform_version macos 14.0 14.0 -install_name @rpath/lm_game_module.dylib \
     -undefined error -dead_strip -O1 -o "$T/module.dylib" "$T/rt.o" "$T/table.o"
 python3 - "$T/module.dylib" <<'EOF'
 import ctypes, sys
