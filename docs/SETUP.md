@@ -376,7 +376,7 @@ What the program does now:
   long-path aware and runs in `upd` (its working directory must stay below MAX_PATH): a game folder
   whose `upd` would be longer than 247 characters gets "The game folder's path is too long for the
   updater (...). Move the game to a shorter folder ..." and the download page, before downloading.
-- **Compiler.** clang.exe and lld-link.exe (LLVM 22) take plain paths of any length as arguments
+- **Compiler.** clang.exe and lld-link.exe (the bundled LLVM) take plain paths of any length as arguments
   (LLVM widens them itself) but stop with "The data area passed to a system call is too small" when
   their *own* path is too long (257 characters run, 259 fail; also when started by an extended
   name, which adds 4). Setup starts them by their plain path, and from a game folder where they are

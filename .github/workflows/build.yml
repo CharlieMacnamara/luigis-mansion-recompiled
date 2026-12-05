@@ -26,11 +26,12 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  LLVM_VERSION: 23.1.4  # official LLVM release bundled on Linux and macOS (self-contained clang/lld)
-  # sha256 of the release archives (GitHub's digests of the llvmorg-23.1.4 assets); update both
+  LLVM_VERSION: 23.1.4  # official LLVM release bundled on Windows, Linux and macOS (self-contained clang/lld)
+  # sha256 of the release archives (GitHub's digests of the llvmorg-23.1.4 assets); update all
   # with LLVM_VERSION: gh api repos/llvm/llvm-project/releases/tags/llvmorg-<ver> --jq '.assets[]|.name+" "+.digest'
   LLVM_SHA256_LINUX_X64: efdd1dbd089b99bfcfcde7b8eb1236163f2e88df5a981cca4f783ec9cb5e0378
   LLVM_SHA256_MACOS_ARM64: 0f8b0db925ab54a63028d788e85b14abaa25492e9608819728c17f6786948da4
+  LLVM_SHA256_WINDOWS_X64: 854bffcfc84528e0ee92490ff5c178920abd358a79c3e98f053e41e3e8e4c6d2
   NINJA_VERSION: 1.13.0
 
 jobs:
@@ -46,9 +47,46 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1
         with:
           arch: x64
+      - name: LLVM to bundle (cache)
+        id: llvm
+        uses: actions/cache@v4
+        with:
+          path: llvm-bundle
+          key: llvm-${{ env.LLVM_VERSION }}-windows-x64-${{ env.LLVM_SHA256_WINDOWS_X64 }}
+      - name: LLVM to bundle (download)
+        if: steps.llvm.outputs.cache-hit != 'true'
+        shell: pwsh
+        # The runner's LLVM is Clang 20, too old for windows-2025's MSVC 14.52 headers
+        # (yvals_core.h: "expected Clang 22 or newer"). Use the pinned release for the host build
+        # and the module compiler alike.
+        run: |
+          $ProgressPreference = 'SilentlyContinue'  # progress rendering makes a 900 MB download crawl
+          $url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/clang%2Bllvm-$env:LLVM_VERSION-x86_64-pc-windows-msvc.tar.xz"
+          Invoke-WebRequest -Uri $url -OutFile llvm.tar.xz
+          $sha = (Get-FileHash -Algorithm SHA256 llvm.tar.xz).Hash.ToLowerInvariant()
+          if ($sha -ne $env:LLVM_SHA256_WINDOWS_X64) { throw "LLVM archive SHA256 mismatch: $sha" }
+          New-Item -ItemType Directory -Force llvm-bundle | Out-Null
+          # Member globs only (bsdtar matches them itself): the three binaries the host build and
+          # the package need, plus clang's builtin headers — clang-cl searches <resource>/include,
+          # resolved from ../lib/clang/<major> beside the exe. The rest of the tree is not used.
+          tar -xf llvm.tar.xz -C llvm-bundle --strip-components=1 `
+            '*/bin/clang.exe' '*/bin/clang-cl.exe' '*/bin/lld-link.exe' `
+            '*/lib/clang/*/include/*'
+          if ($LASTEXITCODE) { throw "tar failed" }
+          Remove-Item llvm.tar.xz
+          foreach ($f in @("bin/clang.exe", "bin/clang-cl.exe", "bin/lld-link.exe")) {
+            if (-not (Test-Path "llvm-bundle/$f")) { throw "LLVM bundle is missing $f" }
+          }
+          if (-not (Test-Path llvm-bundle/lib/clang/*/include/stddef.h)) { throw "LLVM bundle is missing clang's builtin headers" }
+          & llvm-bundle/bin/clang.exe --version
       - name: Configure
-        # The runner's LLVM (official Windows build, self-contained) is bundled.
-        run: cmake --preset windows-clang "-DLM_LLVM_DIR=C:/Program Files/LLVM/bin"
+        # Same pinned LLVM as Linux/macOS: the preset resolves clang-cl by name, which would find
+        # the runner's Clang 20.
+        run: >-
+          cmake --preset windows-clang
+          "-DLM_LLVM_DIR=${{ github.workspace }}/llvm-bundle/bin"
+          "-DCMAKE_C_COMPILER=${{ github.workspace }}/llvm-bundle/bin/clang-cl.exe"
+          "-DCMAKE_CXX_COMPILER=${{ github.workspace }}/llvm-bundle/bin/clang-cl.exe"
       - name: Build
         run: cmake --build build/windows-clang --target LuigisMansionRecomp
       - name: Package
