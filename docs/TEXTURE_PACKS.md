@@ -39,10 +39,12 @@ off (every texture is the game's own again). Settings: `[texture_packs]` in sett
 packs are added enabled at the bottom).
 
 Files: `tex1_<w>x<h>[_m]_<texture hash>[_<palette hash>]_<format>.png` or `.dds` (DDS: BC1-BC7
-and uncompressed RGBA8; mip levels inside the DDS or as `<name>_mip<N>.png/.dds` sidecars;
-`_arb` arbitrary-mipmap suffix accepted; `$` wildcards for either hash). Replacements may be any
-size (upscaled packs are the usual case). They stream in on background threads: for the first
-frames after a texture appears the original is drawn.
+and uncompressed RGBA8; mip levels inside the DDS or as `<name>_mip<N>.png/.dds` sidecars, read
+only when the base file has a single level; `_arb` arbitrary-mipmap suffix accepted; `$` wildcards
+for either hash). Replacements may be any size (upscaled packs are the usual case). Sidecar level
+N must be `max(base >> N, 1)` on each axis and use the base level's format: the first mismatch
+drops that level and the rest. They stream in on background threads: for the first frames after a
+texture appears the original is drawn.
 
 Publishing one is budgeted too: a decoded replacement is uploaded at the end of a frame within
 12 MB (Aurora patch **0248**), so a large one (a 4K texture is 21 MB as BC7 with its mips, 85 MB as
