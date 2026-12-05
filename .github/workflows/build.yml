@@ -152,6 +152,8 @@ jobs:
         run: |
           cmake --build build/linux-clang --target aurora_unit_tests
           ctest --test-dir build/linux-clang --no-tests=error --output-on-failure
+      - name: Texture pack validator (synthetic fixtures)
+        run: python3 tools/check_texture_pack.py --selftest
       - name: Name
         run: |
           v=$(sed -nE 's/^project\(lmport .*VERSION ([0-9.]+)\)/\1/p' CMakeLists.txt)

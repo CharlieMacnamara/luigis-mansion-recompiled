@@ -79,7 +79,8 @@ upscaled, saved as DDS) copy dropped into a pack replaces that texture here and 
 Maps"). Dumping is not saved: it is off at the next start. Existing files are never overwritten.
 Dumping works with "Use texture packs" off. EFB copies (screen copies, the flashlight/self-shadow
 maps, the GBH view, the Portrificationizer's screen captures) are not textures and are not dumped,
-as in Dolphin.
+as in Dolphin. `python3 tools/check_texture_pack.py <pack folder>` checks every sidecar against its
+base (size, format, payload) and exits non-zero on a mismatch.
 
 ## How a texture is matched (and why Dolphin's names work)
 
